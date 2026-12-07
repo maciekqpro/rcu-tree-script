@@ -64,7 +64,6 @@ AutoReplay     = true,
 AutoVote       = true,
 SpeedLocked    = false,
 ActiveSlot     = "Tymczasowe",
-PlaceFormat    = nil,
 Status         = "Gotowy (Pure Remote). Nagraj lub wczytaj makro.",
 StepIndex      = 0,
 LoopCount      = 0,
@@ -97,30 +96,6 @@ lastSec   = 0,
 lastClock = os.clock(),
 hooked    = false,
 }
-local DirectFireServer = nil
-pcall(function()
-local dbg = debug or {}
-if type(getsenv) == "function" and type(dbg.getupvalue) == "function" then
-local mfF = PG:FindFirstChild("MainFrames")
-local sh = mfF and mfF:FindFirstChild("BottomBar")
-and mfF.BottomBar:FindFirstChild("Troops")
-and mfF.BottomBar.Troops:FindFirstChild("SelectorHandler")
-local env = sh and getsenv(sh)
-if env and type(env.Changed) == "function" then
-for i = 1, 20 do
-local ok, v = pcall(dbg.getupvalue, env.Changed, i)
-if not ok then break end
-if type(v) == "table" and rawget(v, "Network") and type(v.Network.Fire) == "function" then
-local okF, fs = pcall(dbg.getupvalue, v.Network.Fire, 2)
-if okF and type(fs) == "function" then
-DirectFireServer = fs
-end
-break
-end
-end
-end
-end
-end)
 local function getDataRemote()
 local nc = ReplicatedStorage:FindFirstChild("NetworkingContainer")
 local dr = nc and nc:FindFirstChild("DataRemote")
@@ -144,16 +119,9 @@ local sv = ic and ic:FindFirstChild("NilIdentifier")
 return (sv and sv:IsA("StringValue")) and sv.Value or nil
 end
 local function sendRemote(name, ...)
-if type(DirectFireServer) == "function" then
-local packed = table.pack(...)
-local ok = pcall(function()
-DirectFireServer(name, table.unpack(packed, 1, packed.n))
-end)
-if ok then return true end
-end
 local dr = getDataRemote()
 local op = getRemoteOpcode(name)
-if dr and op then
+if not (dr and op) then return false end
 local args = table.pack(...)
 local nilId = getNilIdentifier()
 local packet = { op }
@@ -168,16 +136,7 @@ end
 local ok = pcall(function()
 dr:FireServer({ packet })
 end)
-if ok then return true end
-end
-if type(DirectFireServer) == "function" then
-local packed = table.pack(...)
-local ok = pcall(function()
-DirectFireServer(name, table.unpack(packed, 1, packed.n))
-end)
-if ok then return true end
-end
-return false
+return ok
 end
 local function clickGuiFallback(obj)
 if not (obj and obj.Parent and obj:IsA("GuiObject") and obj.Visible) then return false end
@@ -809,11 +768,6 @@ return nil
 end
 local function executePlaceStep(step)
 local slotInfo = findHotbarSlotForUnit(step.unit)
-if not slotInfo then
-State.Status = "❌ Brak jednostki na pasku: " .. tostring(step.unit)
-task.wait(0.8)
-return false
-end
 while ScriptActive and State.Playing and not isMatchFinished() do
 if getVotingSeconds() > 0 then
 State.Status = "🗳️ Czekam na koniec głosowania..."
@@ -821,29 +775,34 @@ task.wait(0.2)
 else
 local curSlot = findHotbarSlotForUnit(step.unit)
 if curSlot then slotInfo = curSlot end
-local needPrice = slotInfo.price or 0
+local needPrice = (slotInfo and slotInfo.price) or 0
 if getMoney() >= needPrice then break end
 State.Status = string.format("💰 Czekam na $%d (mam $%d) | %s", needPrice, getMoney(), step.unit)
 task.wait(0.12)
 end
 end
 if not (ScriptActive and State.Playing) or isMatchFinished() then return false end
-local basePos = resolveGroundPos(Vector3.new(step.x, step.y, step.z))
+local exactPos = Vector3.new(step.x, step.y, step.z)
+local basePos = resolveGroundPos(exactPos)
 local rotIdx = yawDegToRotIndex(step.rot)
-local offsets = {
-Vector3.new(0, 0, 0),
-Vector3.new(0.3, 0, 0),
-Vector3.new(-0.3, 0, 0),
-Vector3.new(0, 0, 0.3),
-Vector3.new(0, 0, -0.3),
+local tryPositions = {
+exactPos,
+basePos,
+basePos + Vector3.new(0.3, 0, 0),
+basePos + Vector3.new(-0.3, 0, 0),
+basePos + Vector3.new(0, 0, 0.3),
+basePos + Vector3.new(0, 0, -0.3),
 }
 local beforeSet = {}
 for _, m in ipairs(getMyTroops()) do beforeSet[m] = true end
 local placedModel = nil
-for oi = 1, #offsets do
+local anySent = false
+for oi = 1, #tryPositions do
 if not (ScriptActive and State.Playing) or isMatchFinished() then break end
-local tryPos = basePos + offsets[oi]
-sendRemote("TryPlaceTroop", step.unit, tryPos, rotIdx)
+local tryPos = tryPositions[oi]
+if sendRemote("TryPlaceTroop", step.unit, tryPos, rotIdx) then
+anySent = true
+end
 placedModel = waitSpawnedUnit(step.unit, beforeSet, 0.5)
 if placedModel then break end
 task.wait(0.08)
@@ -857,7 +816,11 @@ if tid then PlayState.uidToTroopId[step.uid] = tid end
 State.Status = string.format("✅ [%s] Postawiono #%d %s (rot#%d)", formatTimeMs(getMatchTimeMs()), step.uid, step.unit, rotIdx)
 return true
 end
+if not anySent then
+State.Status = "❌ Brak opcode TryPlaceTroop (DataRemote)"
+else
 State.Status = "⚠️ TryPlaceTroop nie postawił: " .. tostring(step.unit) .. " (ponawiam)"
+end
 return false
 end
 local function findPlayModelOnce(uid, expectedUnit)
