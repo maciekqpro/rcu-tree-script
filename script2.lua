@@ -18,6 +18,7 @@ local GuiService        = game:GetService("GuiService")
 local HttpService       = game:GetService("HttpService")
 local StarterGui        = game:GetService("StarterGui")
 local CoreGui           = game:GetService("CoreGui")
+local Lighting          = game:GetService("Lighting")
 local VIM = nil
 pcall(function() VIM = game:GetService("VirtualInputManager") end)
 local LP = Players.LocalPlayer or Players.PlayerAdded:Wait()
@@ -62,6 +63,7 @@ AutoSkip       = true,
 AutoSpeed      = 2,
 AutoReplay     = true,
 AutoVote       = true,
+OptMode        = true,
 SpeedLocked    = false,
 ActiveSlot     = "Tymczasowe",
 Status         = "Gotowy (Pure Remote). Nagraj lub wczytaj makro.",
@@ -96,6 +98,75 @@ lastSec   = 0,
 lastClock = os.clock(),
 hooked    = false,
 }
+local OptConn = nil
+local function optimizeInst(inst)
+if not inst then return end
+if inst:IsA("ParticleEmitter") or inst:IsA("Trail") or inst:IsA("Beam")
+or inst:IsA("Fire") or inst:IsA("Smoke") or inst:IsA("Sparkles") or inst:IsA("Highlight") then
+pcall(function() inst.Enabled = false end)
+elseif inst:IsA("Explosion") then
+pcall(function() inst.Visible = false end)
+elseif inst:IsA("BasePart") then
+pcall(function()
+inst.CastShadow = false
+inst.Reflectance = 0
+if inst.Material ~= Enum.Material.Plastic and inst.Material ~= Enum.Material.SmoothPlastic then
+inst.Material = Enum.Material.Plastic
+end
+end)
+elseif inst:IsA("Decal") or inst:IsA("Texture") then
+pcall(function() inst.Transparency = 1 end)
+end
+end
+local function applyOptimization(enable)
+State.OptMode = enable == true
+local fpsFn = setfpscap or set_fps_cap
+if type(fpsFn) == "function" then
+pcall(fpsFn, State.OptMode and 25 or 60)
+end
+if OptConn then
+pcall(function() OptConn:Disconnect() end)
+OptConn = nil
+end
+if not State.OptMode then return end
+pcall(function()
+settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
+end)
+pcall(function()
+Lighting.GlobalShadows = false
+Lighting.FogEnd = 9e9
+Lighting.ShadowSoftness = 0
+Lighting.EnvironmentDiffuseScale = 0
+Lighting.EnvironmentSpecularScale = 0
+for _, eff in ipairs(Lighting:GetChildren()) do
+if eff:IsA("PostEffect") or eff:IsA("Atmosphere") or eff:IsA("Clouds") then
+pcall(function() eff.Enabled = false end)
+end
+end
+end)
+pcall(function()
+local terr = workspace:FindFirstChildOfClass("Terrain")
+if terr then
+terr.WaterWaveSize = 0
+terr.WaterWaveSpeed = 0
+terr.WaterReflectance = 0
+terr.WaterTransparency = 0
+end
+end)
+OptConn = workspace.DescendantAdded:Connect(function(inst)
+if ScriptActive and State.OptMode then
+optimizeInst(inst)
+end
+end)
+task.spawn(function()
+local list = workspace:GetDescendants()
+for i = 1, #list do
+if not (ScriptActive and State.OptMode) then break end
+optimizeInst(list[i])
+if i % 250 == 0 then task.wait() end
+end
+end)
+end
 local function getDataRemote()
 local nc = ReplicatedStorage:FindFirstChild("NetworkingContainer")
 local dr = nc and nc:FindFirstChild("DataRemote")
@@ -1149,7 +1220,7 @@ local pillStroke = Instance.new("UIStroke", Pill)
 pillStroke.Color = Color3.fromRGB(65, 130, 210)
 pillStroke.Thickness = 1.5
 local Main = Instance.new("Frame")
-Main.Size = UDim2.new(0, 376, 0, 476)
+Main.Size = UDim2.new(0, 376, 0, 508)
 Main.Position = UDim2.new(0, 12, 0, 60)
 Main.BackgroundColor3 = Color3.fromRGB(16, 20, 30)
 Main.BorderSizePixel = 0
@@ -1253,13 +1324,14 @@ local SkipBtn   = makeBtn("⏩ AUTO SKIP: ON", UDim2.new(0, 10, 0, 152), UDim2.n
 local SpeedBtn  = makeBtn("⚡ AUTO 2x: ON", UDim2.new(0.5, 4, 0, 152), UDim2.new(0.5, -14, 0, 26), Color3.fromRGB(35, 130, 80))
 local ReplayBtn = makeBtn("🔁 REPLAY: ON", UDim2.new(0, 10, 0, 184), UDim2.new(0.5, -14, 0, 26), Color3.fromRGB(35, 115, 70))
 local VoteBtn   = makeBtn("🗳️ VOTE: ON", UDim2.new(0.5, 4, 0, 184), UDim2.new(0.5, -14, 0, 26), Color3.fromRGB(45, 100, 155))
-local DiffLbl   = makeBtn("📁 PROFILE MAKR  •  Auto-Vote: brak", UDim2.new(0, 10, 0, 216), UDim2.new(1, -20, 0, 22), Color3.fromRGB(28, 36, 52))
+local OptBtn    = makeBtn("🚀 OPTYMALIZACJA (25 FPS): ON", UDim2.new(0, 10, 0, 216), UDim2.new(1, -20, 0, 26), Color3.fromRGB(35, 125, 95))
+local DiffLbl   = makeBtn("📁 PROFILE MAKR  •  Auto-Vote: brak", UDim2.new(0, 10, 0, 248), UDim2.new(1, -20, 0, 22), Color3.fromRGB(28, 36, 52))
 DiffLbl.AutoButtonColor = false
 DiffLbl.TextSize = 10
 DiffLbl.TextColor3 = Color3.fromRGB(180, 205, 240)
 local SlotRows = {}
 for idx, slotName in ipairs(MACRO_SLOTS) do
-local yPos = 244 + (idx - 1) * 34
+local yPos = 276 + (idx - 1) * 34
 local badge = makeBtn(slotName .. " (0)", UDim2.new(0, 10, 0, yPos), UDim2.new(0, 118, 0, 28), SLOT_COLORS[slotName])
 badge.TextSize = 10
 local badgeStroke = Instance.new("UIStroke", badge)
@@ -1277,7 +1349,7 @@ SlotRows[slotName] = { badge = badge, stroke = badgeStroke, save = bSave, load =
 end
 local ImportBox = Instance.new("TextBox")
 ImportBox.Size = UDim2.new(0, 258, 0, 26)
-ImportBox.Position = UDim2.new(0, 10, 0, 418)
+ImportBox.Position = UDim2.new(0, 10, 0, 450)
 ImportBox.PlaceholderText = "Wklej JSON z PC (Kopiuj) -> kliknij IMPORT"
 ImportBox.Text = ""
 ImportBox.ClearTextOnFocus = false
@@ -1291,7 +1363,7 @@ ImportBox.BackgroundColor3 = Color3.fromRGB(24, 30, 44)
 ImportBox.BorderSizePixel = 0
 ImportBox.Parent = Main
 Instance.new("UICorner", ImportBox).CornerRadius = UDim.new(0, 6)
-local ImportBtn = makeBtn("📥 IMPORT", UDim2.new(0, 272, 0, 418), UDim2.new(0, 94, 0, 26), Color3.fromRGB(45, 130, 145))
+local ImportBtn = makeBtn("📥 IMPORT", UDim2.new(0, 272, 0, 450), UDim2.new(0, 94, 0, 26), Color3.fromRGB(45, 130, 145))
 ImportBtn.TextSize = 10
 local Footer = Instance.new("TextLabel")
 Footer.Size = UDim2.new(1, -20, 0, 18)
@@ -1332,6 +1404,8 @@ ReplayBtn.BackgroundColor3 = State.AutoReplay and Color3.fromRGB(35, 115, 70) or
 local dName = (State.Macro.difficulty ~= "" and State.Macro.difficulty) or "brak"
 VoteBtn.Text = State.AutoVote and "🗳️ VOTE: ON" or "🗳️ VOTE: OFF"
 VoteBtn.BackgroundColor3 = State.AutoVote and Color3.fromRGB(45, 100, 155) or Color3.fromRGB(70, 75, 90)
+OptBtn.Text = State.OptMode and "🚀 OPTYMALIZACJA (25 FPS): ON" or "🚀 OPTYMALIZACJA (25 FPS): OFF"
+OptBtn.BackgroundColor3 = State.OptMode and Color3.fromRGB(35, 125, 95) or Color3.fromRGB(70, 75, 90)
 DiffLbl.Text = string.format("📁 PROFILE MAKR  •  Auto-Vote: %s", dName)
 for _, slotName in ipairs(MACRO_SLOTS) do
 local r = SlotRows[slotName]
@@ -1348,6 +1422,9 @@ ScriptActive = false
 State.Recording = false
 State.Playing = false
 if not keepResume then saveAutoResume(false, State.LoopCount) end
+if OptConn then pcall(function() OptConn:Disconnect() end); OptConn = nil end
+local fpsFn = setfpscap or set_fps_cap
+if type(fpsFn) == "function" then pcall(fpsFn, 60) end
 clearRecConns()
 for _, c in ipairs(Conns) do pcall(function() c:Disconnect() end) end
 table.clear(Conns)
@@ -1394,6 +1471,7 @@ refreshUI()
 end)
 ReplayBtn.MouseButton1Click:Connect(function() State.AutoReplay = not State.AutoReplay; refreshUI() end)
 VoteBtn.MouseButton1Click:Connect(function() State.AutoVote = not State.AutoVote; refreshUI() end)
+OptBtn.MouseButton1Click:Connect(function() applyOptimization(not State.OptMode); refreshUI() end)
 ImportBtn.MouseButton1Click:Connect(function()
 if State.Recording or State.Playing then
 notify("TTD Macro", "Najpierw zatrzymaj nagrywanie/odtwarzanie!", 3)
@@ -1497,4 +1575,5 @@ pcall(updateScale)
 task.wait(0.15)
 end
 end)
-notify("TTD MACRO v4 (PURE REMOTE)", "Gotowe! Zero myszki i kamery — działa na PC (Xeno) i telefonie (Alpha)!", 5)
+notify("TTD MACRO v4 (PURE REMOTE)", "Gotowe! Optymalizacja + 25 FPS ON (PC & Telefon)!", 5)
+task.spawn(function() applyOptimization(State.OptMode) end)
