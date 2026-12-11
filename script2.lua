@@ -21,6 +21,8 @@ local CoreGui           = game:GetService("CoreGui")
 local Lighting          = game:GetService("Lighting")
 local VIM = nil
 pcall(function() VIM = game:GetService("VirtualInputManager") end)
+local VU = nil
+pcall(function() VU = game:GetService("VirtualUser") end)
 local LP = Players.LocalPlayer or Players.PlayerAdded:Wait()
 local PG = LP:WaitForChild("PlayerGui", 30)
 local ScriptActive = true
@@ -1575,5 +1577,25 @@ pcall(updateScale)
 task.wait(0.15)
 end
 end)
-notify("TTD MACRO v4 (PURE REMOTE)", "Gotowe! Optymalizacja + 25 FPS ON (PC & Telefon)!", 5)
+notify("TTD MACRO v4 (PURE REMOTE)", "Gotowe! Optymalizacja + 25 FPS + Anti-AFK ON!", 5)
 task.spawn(function() applyOptimization(State.OptMode) end)
+addConn(LP.Idled:Connect(function()
+pcall(function()
+if VU then
+VU:CaptureController()
+VU:ClickButton2(Vector2.new())
+end
+end)
+end))
+task.spawn(function()
+while ScriptActive do
+task.wait(600)
+if not ScriptActive then break end
+pcall(function()
+if VU then
+VU:CaptureController()
+VU:ClickButton2(Vector2.new())
+end
+end)
+end
+end)
