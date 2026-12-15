@@ -66,7 +66,7 @@ local FIELDS = {
 }
 
 local State = {
-    AutoFarm         = false,
+    AutoFarm         = true,
     AutoConvert      = true,
     CollectTokens    = true,
     AllTokens        = false,
@@ -77,8 +77,8 @@ local State = {
     AutoAttach       = true,
     AutoClaimHive    = true,
     Minimized        = false,
-    SelectedField    = "Pine Tree Forest",
-    SavedField       = "Pine Tree Forest",
+    SelectedField = "Pepper Patch",
+    SavedField = "Pepper Patch",
     DrawerOpen       = false,
     ForceConvert     = false,
     Converting       = false,
@@ -156,6 +156,9 @@ local function loadConfig()
             end
         end
     end
+    State.AutoFarm = true
+    State.SelectedField = "Pepper Patch"
+    State.SavedField = "Pepper Patch"
 end
 
 loadConfig()
