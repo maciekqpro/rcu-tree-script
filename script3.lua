@@ -35,6 +35,7 @@ local GiveQuestEv     = Events and Events:FindFirstChild("GiveQuest")
 local GivePoolEv      = Events and Events:FindFirstChild("GiveQuestFromPool")
 local CompleteQuestEv = Events and Events:FindFirstChild("CompleteQuest")
 local CompletePoolEv  = Events and Events:FindFirstChild("CompleteQuestFromPool")
+local ToyEventEv      = Events and Events:FindFirstChild("ToyEvent")
 
 local Active = true
 local Conns = {}
@@ -68,10 +69,13 @@ local State = {
     AutoFarm         = false,
     AutoConvert      = true,
     CollectTokens    = true,
+    AllTokens        = false,
+    AutoWealthClock  = false,
     AutoQuest        = false,
     AutoCollectQuest = false,
     AutoGetQuest     = false,
     AutoAttach       = true,
+    AutoClaimHive    = true,
     Minimized        = false,
     SelectedField    = "Pine Tree Forest",
     SavedField       = "Pine Tree Forest",
@@ -104,10 +108,13 @@ local function saveConfig(activeFlag)
             autoFarm         = State.AutoFarm == true,
             autoConvert      = State.AutoConvert == true,
             collectTokens    = State.CollectTokens == true,
+            allTokens        = State.AllTokens == true,
+            autoWealthClock  = State.AutoWealthClock == true,
             autoQuest        = State.AutoQuest == true,
             autoCollectQuest = State.AutoCollectQuest == true,
             autoGetQuest     = State.AutoGetQuest == true,
             autoAttach       = State.AutoAttach == true,
+            autoClaimHive    = State.AutoClaimHive == true,
             minimized        = State.Minimized == true,
             activeSession    = (activeFlag ~= false),
             ts               = os.time(),
@@ -130,7 +137,10 @@ local function loadConfig()
     end
     if type(dec.autoConvert) == "boolean" then State.AutoConvert = dec.autoConvert end
     if type(dec.collectTokens) == "boolean" then State.CollectTokens = dec.collectTokens end
+    if type(dec.allTokens) == "boolean" then State.AllTokens = dec.allTokens end
+    if type(dec.autoWealthClock) == "boolean" then State.AutoWealthClock = dec.autoWealthClock end
     if type(dec.autoAttach) == "boolean" then State.AutoAttach = dec.autoAttach end
+    if type(dec.autoClaimHive) == "boolean" then State.AutoClaimHive = dec.autoClaimHive end
     if type(dec.minimized) == "boolean" then State.Minimized = dec.minimized end
 
     local fresh = (os.time() - (tonumber(dec.ts) or 0)) < 7200
@@ -151,12 +161,14 @@ end
 loadConfig()
 saveConfig(true)
 
+local ClaimingHiveNow = false
+
 local function isFarmingActive()
     return State.AutoFarm or State.AutoQuest
 end
 
 local function isAnyLoopActive()
-    return State.AutoFarm or State.ForceConvert or State.AutoQuest or State.AutoCollectQuest or State.AutoGetQuest
+    return State.AutoFarm or State.ForceConvert or State.AutoQuest or State.AutoCollectQuest or State.AutoGetQuest or State.AutoWealthClock or ClaimingHiveNow
 end
 
 -- ============================================================================
@@ -320,28 +332,98 @@ local function glideToPos(targetPos, speedStuds, stopIfFn)
 end
 
 local function ensureClaimedHive()
+    if ClaimingHiveNow then return findMyHive() end
     local hive, pos = findMyHive()
     if pos then return hive, pos end
 
-    local hc = workspace:FindFirstChild("Honeycombs")
-    if not hc then return nil, nil end
+    ClaimingHiveNow = true
+    -- Wait for character & Honeycombs to finish spawning after server rejoin
+    local waitUntil = os.clock() + 12.0
+    while Active and os.clock() < waitUntil do
+        local root, hum = getCharParts()
+        local hcCheck = workspace:FindFirstChild("Honeycombs")
+        if root and hum and hum.Health > 0 and hcCheck and #hcCheck:GetChildren() > 0 then
+            break
+        end
+        State.Status = "⏳ Ładuję postać i ule po wejściu..."
+        task.wait(0.3)
+    end
 
+    hive, pos = findMyHive()
+    if pos then
+        ClaimingHiveNow = false
+        return hive, pos
+    end
+
+    local hc = workspace:FindFirstChild("Honeycombs")
+    if not hc then
+        ClaimingHiveNow = false
+        return nil, nil
+    end
+
+    local freeHives = {}
     for _, h in ipairs(hc:GetChildren()) do
         local owner = h:FindFirstChild("Owner")
         local hid = h:FindFirstChild("HiveID")
         local sp = h:FindFirstChild("SpawnPos")
         if owner and owner.Value == nil and hid and sp and sp:IsA("CFrameValue") then
-            State.Status = "🐝 Zajmuję wolny ul #" .. tostring(hid.Value) .. "..."
-            glideToPos(sp.Value.Position, 165)
-            task.wait(0.25)
-            if ClaimHiveEv then
-                pcall(function() ClaimHiveEv:FireServer(hid.Value) end)
-            end
-            task.wait(0.6)
-            hive, pos = findMyHive()
-            if pos then return hive, pos end
+            table.insert(freeHives, { model = h, owner = owner, hid = hid.Value, pos = sp.Value.Position })
         end
     end
+    table.sort(freeHives, function(a, b) return a.hid < b.hid end)
+
+    for _, fh in ipairs(freeHives) do
+        if not Active then break end
+        if fh.owner.Value == nil then
+            State.Status = "🏠 Lecę zająć wolny ul #" .. tostring(fh.hid) .. "..."
+            glideToPos(fh.pos, 165)
+            task.wait(0.3)
+            if ClaimHiveEv then
+                pcall(function() ClaimHiveEv:FireServer(fh.hid) end)
+            end
+            task.wait(0.45)
+            hive, pos = findMyHive()
+            if not pos then
+                -- Fallback: press E / click ActivateButton while standing on hive pad (PC & phone)
+                if VirtualInputMgr then
+                    pcall(function()
+                        VirtualInputMgr:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+                        task.wait(0.06)
+                        VirtualInputMgr:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+                    end)
+                end
+                pcall(function()
+                    local sg = PG and PG:FindFirstChild("ScreenGui")
+                    local ab = sg and sg:FindFirstChild("ActivateButton")
+                    if ab and ab.Visible then
+                        if type(firesignal) == "function" then
+                            pcall(firesignal, ab.MouseButton1Click)
+                            pcall(firesignal, ab.Activated)
+                        end
+                        if VirtualInputMgr then
+                            local p = ab.AbsolutePosition + ab.AbsoluteSize * 0.5
+                            local cx, cy = math.floor(p.X), math.floor(p.Y)
+                            if cx > 0 and cy > 0 then
+                                VirtualInputMgr:SendMouseButtonEvent(cx, cy, 0, true, game, 0)
+                                task.wait(0.04)
+                                VirtualInputMgr:SendMouseButtonEvent(cx, cy, 0, false, game, 0)
+                            end
+                        end
+                    end
+                end)
+                task.wait(0.5)
+                hive, pos = findMyHive()
+            end
+            if pos then
+                State.Status = "✅ Zajęto ul #" .. tostring(fh.hid) .. "! Budzę pszczoły..."
+                task.wait(0.9)
+                ClaimingHiveNow = false
+                return hive, pos
+            end
+        end
+    end
+
+    ClaimingHiveNow = false
     return nil, nil
 end
 
@@ -437,6 +519,81 @@ local function dashToFieldToken(tok, fieldPos, fieldSize)
             standY,
             math.clamp(nextPos.Z, fieldPos.Z - fieldSize.Z * 0.47, fieldPos.Z + fieldSize.Z * 0.47)
         )
+        root.CFrame = CFrame.new(nextPos)
+        zeroVel(root)
+        RunService.Heartbeat:Wait()
+    end
+
+    RecentlyTouchedTokens[tok] = os.clock()
+end
+
+-- Nearest token anywhere around the player (ignores field boundaries)
+local function findNearestAnyToken(myPos, maxDist)
+    local coll = workspace:FindFirstChild("Collectibles")
+    if not coll then return nil, nil end
+
+    local now = os.clock()
+    for part, t in pairs(RecentlyTouchedTokens) do
+        if (now - t) > 0.55 or not part.Parent then
+            RecentlyTouchedTokens[part] = nil
+        end
+    end
+
+    local limit = maxDist or 150
+    local bestTok, bestPos, bestDist = nil, nil, limit
+
+    for _, tok in ipairs(coll:GetChildren()) do
+        if tok:IsA("BasePart") and tok.Transparency < 0.7 and not RecentlyTouchedTokens[tok] then
+            local tp = tok.Position
+            if math.abs(tp.Y - myPos.Y) <= 45 then
+                local dx = tp.X - myPos.X
+                local dz = tp.Z - myPos.Z
+                local d = math.sqrt(dx * dx + dz * dz)
+                if d < bestDist then
+                    bestDist = d
+                    bestTok = tok
+                    bestPos = tp
+                end
+            end
+        end
+    end
+    return bestTok, bestPos
+end
+
+local function dashToAnyToken(tok)
+    if not (tok and tok.Parent) then return end
+    local root, hum = getCharParts()
+    if not (root and hum and hum.Health > 0) then return end
+
+    local speed = 215
+    local prevT = os.clock()
+    local endT = prevT + 1.35
+
+    while Active and (State.AllTokens or isFarmingActive()) and not State.ForceConvert and not BusyWithQuestAction and os.clock() < endT do
+        if not tok.Parent or tok.Transparency >= 0.7 then break end
+        local tp = tok.Position
+
+        local pol, cap = getCoreStats()
+        if isFarmingActive() and State.AutoConvert and cap > 0 and pol >= cap * 0.99 then break end
+
+        root, hum = getCharParts()
+        if not (root and hum and hum.Health > 0) then break end
+
+        local dest = Vector3.new(tp.X, tp.Y + 2.5, tp.Z)
+        local cur = root.Position
+        local flatDist = math.sqrt((dest.X - cur.X)^2 + (dest.Z - cur.Z)^2)
+        if flatDist <= 3.8 then
+            RecentlyTouchedTokens[tok] = os.clock()
+            break
+        end
+
+        local now = os.clock()
+        local dt = math.min(now - prevT, 0.05)
+        prevT = now
+
+        local diff = dest - cur
+        local step = speed * dt
+        local nextPos = (diff.Magnitude <= step) and dest or (cur + diff.Unit * step)
         root.CFrame = CFrame.new(nextPos)
         zeroVel(root)
         RunService.Heartbeat:Wait()
@@ -1701,6 +1858,12 @@ local function farmOneCycleOnField(fieldName, statusPrefix)
 
     setCollectorActive(true, hum)
     local pol, cap = getCoreStats()
+    local anyTok = State.AllTokens and select(1, findNearestAnyToken(root.Position, 150)) or nil
+    if anyTok then
+        State.Status = string.format("🧲 %s%s | All Tokens (%s/%s)", statusPrefix or "", fieldName, formatNum(pol), formatNum(cap))
+        dashToAnyToken(anyTok)
+        return
+    end
     local tok = State.CollectTokens and select(1, findNearestFieldToken(fPos, fSize, root.Position)) or nil
     if tok then
         State.Status = string.format("⚡ %s%s | Tokeny (%s/%s)", statusPrefix or "", fieldName, formatNum(pol), formatNum(cap))
@@ -1773,12 +1936,88 @@ local function executeMonsterTask(taskObj)
     return false
 end
 
+local LastWealthAttemptAt = 0
+local function collectWealthClockIfReady()
+    local toys = workspace:FindFirstChild("Toys")
+    local wc = toys and toys:FindFirstChild("Wealth Clock")
+    if not wc then return false end
+
+    local cdObj = wc:FindFirstChild("Cooldown")
+    local cdSec = (cdObj and cdObj:IsA("NumberValue")) and cdObj.Value or 3600
+    local stats = fetchPlayerStatsSafe()
+    if not stats then return false end
+
+    local lastUse = (stats.ToyTimes and tonumber(stats.ToyTimes["Wealth Clock"])) or 0
+    local srvNow = workspace:GetServerTimeNow()
+    if (srvNow - lastUse) < cdSec then
+        return false
+    end
+    if (os.clock() - LastWealthAttemptAt) < 35.0 then
+        return false
+    end
+
+    local plat = wc:FindFirstChild("Platform")
+    local circle = plat and plat:FindFirstChild("Circle")
+    local padPos = (circle and circle:IsA("BasePart")) and circle.Position
+        or (plat and plat:IsA("BasePart") and plat.Position)
+    if not padPos then return false end
+
+    LastWealthAttemptAt = os.clock()
+    BusyWithQuestAction = true
+    setCollectorActive(false)
+    State.Status = "⏰ Lecę odebrać Wealth Clock..."
+
+    local okMove = glideToPos(padPos, 175)
+    if not okMove then
+        BusyWithQuestAction = false
+        return false
+    end
+
+    task.wait(0.35)
+    if ToyEventEv then
+        pcall(function() ToyEventEv:FireServer("Wealth Clock") end)
+    end
+    task.wait(0.55)
+
+    -- Verify via server stats; if still ready, also press E + click ActivateButton (PC & phone)
+    local stAfter = fetchPlayerStatsSafe(true)
+    local lastAfter = (stAfter and stAfter.ToyTimes and tonumber(stAfter.ToyTimes["Wealth Clock"])) or lastUse
+    if (workspace:GetServerTimeNow() - lastAfter) < cdSec then
+        State.Status = "✅ Odebrano Wealth Clock! Wznawiam..."
+        task.wait(0.4)
+        BusyWithQuestAction = false
+        return true
+    end
+
+    if VirtualInputMgr then
+        pcall(function()
+            VirtualInputMgr:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+            task.wait(0.06)
+            VirtualInputMgr:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+        end)
+    end
+    local _, _, ab = getActivateButtonText()
+    if ab then clickButtonSafe(ab) end
+    task.wait(0.6)
+
+    State.Status = "✅ Wealth Clock sprawdzony! Wznawiam..."
+    BusyWithQuestAction = false
+    return true
+end
+
 task.spawn(function()
     local lastQuestScan = 0
     local lastNpcScan = 0
+    local lastWealthScan = 0
     while Active do
-        -- 1. Priority: Auto Collect Quest & Auto Get Quest checks (every 6s, STRICT AlertGui + cooldown!)
-        if (State.AutoCollectQuest or State.AutoGetQuest) and not State.Converting and not State.ForceConvert and (os.clock() - lastNpcScan) >= 6.0 then
+        -- 0. Priority: Wealth Clock (pauses all other loops via BusyWithQuestAction until collected!)
+        if State.AutoWealthClock and not State.Converting and not State.ForceConvert and not BusyWithQuestAction and not (State.AutoClaimHive and not findMyHive()) and (os.clock() - lastWealthScan) >= 8.0 then
+            lastWealthScan = os.clock()
+            collectWealthClockIfReady()
+        end
+
+        -- 1. Priority: Auto Collect Quest & Auto Get Quest checks (wait until hive claimed if AutoClaimHive ON)
+        if (State.AutoCollectQuest or State.AutoGetQuest) and not State.Converting and not State.ForceConvert and not (State.AutoClaimHive and not findMyHive()) and (os.clock() - lastNpcScan) >= 6.0 then
             lastNpcScan = os.clock()
             local stats = fetchPlayerStatsSafe()
             if stats then
@@ -1829,9 +2068,30 @@ task.spawn(function()
             end
         end
 
-        -- 2. Main Farm / Convert / Auto Quest loop
+        -- 2. Main Farm / Convert / Auto Quest loop (claim free hive FIRST after join!)
         if not isFarmingActive() and not State.ForceConvert then
-            task.wait(0.18)
+            if State.AllTokens and not BusyWithQuestAction then
+                local root, hum = getCharParts()
+                if root and hum and hum.Health > 0 then
+                    local anyTok = select(1, findNearestAnyToken(root.Position, 150))
+                    if anyTok then
+                        State.Status = "🧲 All Tokens (szukam najbliższych)..."
+                        dashToAnyToken(anyTok)
+                    else
+                        task.wait(0.15)
+                    end
+                else
+                    task.wait(0.18)
+                end
+            else
+                task.wait(0.18)
+            end
+        elseif State.AutoClaimHive and not findMyHive() then
+            local _, claimedPos = ensureClaimedHive()
+            if not claimedPos then
+                State.Status = "⏳ Brak wolnego ula — czekam przed farmieniem..."
+                task.wait(2.0)
+            end
         else
             local pol, cap = getCoreStats()
             if State.ForceConvert or (State.AutoConvert and cap > 0 and pol >= cap * 0.99) then
@@ -1985,7 +2245,7 @@ Pill.Parent = gui
 Instance.new("UICorner", Pill).CornerRadius = UDim.new(0, 15)
 
 local Main = Instance.new("Frame")
-Main.Size = UDim2.new(0, 356, 0, 396)
+Main.Size = UDim2.new(0, 356, 0, 428)
 Main.Position = UDim2.new(0, 16, 0, 56)
 Main.BackgroundColor3 = Color3.fromRGB(18, 20, 28)
 Main.BorderSizePixel = 0
@@ -2005,7 +2265,7 @@ local function updateScale()
     local vp = cam.ViewportSize
     local vy, vx = vp.Y, vp.X
     if vy > 0 and vy < 560 then
-        MainScale.Scale = math.clamp((vy - 34) / 415, 0.50, 0.94)
+        MainScale.Scale = math.clamp((vy - 34) / 445, 0.48, 0.94)
     elseif vx > 0 and vx < 420 then
         MainScale.Scale = math.clamp((vx - 20) / 370, 0.58, 0.94)
     else
@@ -2137,8 +2397,11 @@ local QuestBtn        = makeBtn(Main, "📜 AUTO QUEST (NAJŁATWIEJSZY): OFF", U
 local CollectQuestBtn = makeBtn(Main, "🎁 AUTO COLLECT: OFF",                UDim2.new(0, 10, 0, 298), UDim2.new(0.5, -14, 0, 28), Color3.fromRGB(65, 70, 85))
 local GetQuestBtn     = makeBtn(Main, "📋 AUTO GET QUEST: OFF",              UDim2.new(0.5, 4, 0, 298), UDim2.new(0.5, -14, 0, 28), Color3.fromRGB(65, 70, 85))
 CollectQuestBtn.TextSize = 10; GetQuestBtn.TextSize = 10
-local AttachBtn       = makeBtn(Main, "🔄 AUTO REJOIN + ATTACH: ON",         UDim2.new(0, 10, 0, 332), UDim2.new(1, -20, 0, 26), Color3.fromRGB(40, 125, 115))
-AttachBtn.TextSize = 10
+local AttachBtn       = makeBtn(Main, "🔄 AUTO ATTACH: ON",    UDim2.new(0, 10, 0, 332), UDim2.new(0.5, -14, 0, 26), Color3.fromRGB(40, 125, 115))
+local ClaimHiveBtn    = makeBtn(Main, "🏠 CLAIM HIVE: ON",     UDim2.new(0.5, 4, 0, 332), UDim2.new(0.5, -14, 0, 26), Color3.fromRGB(50, 130, 85))
+local AllTokensBtn    = makeBtn(Main, "🧲 ALL TOKENS: OFF",    UDim2.new(0, 10, 0, 364), UDim2.new(0.5, -14, 0, 26), Color3.fromRGB(65, 70, 85))
+local WealthClockBtn  = makeBtn(Main, "⏰ WEALTH CLOCK: OFF",  UDim2.new(0.5, 4, 0, 364), UDim2.new(0.5, -14, 0, 26), Color3.fromRGB(65, 70, 85))
+AttachBtn.TextSize = 10; ClaimHiveBtn.TextSize = 10; AllTokensBtn.TextSize = 10; WealthClockBtn.TextSize = 10
 
 local Footer = Instance.new("TextLabel")
 Footer.Size = UDim2.new(1, -20, 0, 18)
@@ -2185,8 +2448,17 @@ local function refreshUI()
     GetQuestBtn.Text = State.AutoGetQuest and "📋 AUTO GET QUEST: ON" or "📋 AUTO GET QUEST: OFF"
     GetQuestBtn.BackgroundColor3 = State.AutoGetQuest and Color3.fromRGB(125, 85, 175) or Color3.fromRGB(65, 70, 85)
 
-    AttachBtn.Text = State.AutoAttach and "🔄 AUTO REJOIN + ATTACH: ON" or "🔄 AUTO REJOIN + ATTACH: OFF"
+    AttachBtn.Text = State.AutoAttach and "🔄 AUTO ATTACH: ON" or "🔄 AUTO ATTACH: OFF"
     AttachBtn.BackgroundColor3 = State.AutoAttach and Color3.fromRGB(40, 125, 115) or Color3.fromRGB(65, 70, 85)
+
+    ClaimHiveBtn.Text = State.AutoClaimHive and "🏠 CLAIM HIVE: ON" or "🏠 CLAIM HIVE: OFF"
+    ClaimHiveBtn.BackgroundColor3 = State.AutoClaimHive and Color3.fromRGB(50, 130, 85) or Color3.fromRGB(65, 70, 85)
+
+    AllTokensBtn.Text = State.AllTokens and "🧲 ALL TOKENS: ON" or "🧲 ALL TOKENS: OFF"
+    AllTokensBtn.BackgroundColor3 = State.AllTokens and Color3.fromRGB(165, 105, 35) or Color3.fromRGB(65, 70, 85)
+
+    WealthClockBtn.Text = State.AutoWealthClock and "⏰ WEALTH CLOCK: ON" or "⏰ WEALTH CLOCK: OFF"
+    WealthClockBtn.BackgroundColor3 = State.AutoWealthClock and Color3.fromRGB(155, 130, 35) or Color3.fromRGB(65, 70, 85)
 end
 
 local function shutdownAll()
@@ -2281,6 +2553,32 @@ AttachBtn.MouseButton1Click:Connect(function()
     State.AutoAttach = not State.AutoAttach
     saveConfig(true)
     refreshUI()
+end)
+
+ClaimHiveBtn.MouseButton1Click:Connect(function()
+    State.AutoClaimHive = not State.AutoClaimHive
+    saveConfig(true)
+    refreshUI()
+end)
+
+AllTokensBtn.MouseButton1Click:Connect(function()
+    State.AllTokens = not State.AllTokens
+    saveConfig(true)
+    refreshUI()
+end)
+
+WealthClockBtn.MouseButton1Click:Connect(function()
+    State.AutoWealthClock = not State.AutoWealthClock
+    saveConfig(true)
+    refreshUI()
+end)
+
+-- If joined without a hive and AutoClaimHive is ON (even before toggling farm), claim a free hive automatically
+task.spawn(function()
+    task.wait(0.8)
+    if Active and State.AutoClaimHive and not isFarmingActive() and not findMyHive() then
+        ensureClaimedHive()
+    end
 end)
 
 addConn(UserInputService.InputBegan:Connect(function(inp, gp)
