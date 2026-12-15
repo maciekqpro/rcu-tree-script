@@ -1967,42 +1967,43 @@ local function collectWealthClockIfReady()
     setCollectorActive(false)
     State.Status = "⏰ Lecę odebrać Wealth Clock..."
 
-    local okMove = glideToPos(padPos, 175)
-    if not okMove then
-        BusyWithQuestAction = false
-        return false
-    end
+    local okRun, errRun = pcall(function()
+        local okMove = glideToPos(padPos, 175)
+        if not okMove then return end
 
-    task.wait(0.35)
-    if ToyEventEv then
-        pcall(function() ToyEventEv:FireServer("Wealth Clock") end)
-    end
-    task.wait(0.55)
+        task.wait(0.35)
+        if ToyEventEv then
+            pcall(function() ToyEventEv:FireServer("Wealth Clock") end)
+        end
+        task.wait(0.55)
 
-    -- Verify via server stats; if still ready, also press E + click ActivateButton (PC & phone)
-    local stAfter = fetchPlayerStatsSafe(true)
-    local lastAfter = (stAfter and stAfter.ToyTimes and tonumber(stAfter.ToyTimes["Wealth Clock"])) or lastUse
-    if (workspace:GetServerTimeNow() - lastAfter) < cdSec then
-        State.Status = "✅ Odebrano Wealth Clock! Wznawiam..."
-        task.wait(0.4)
-        BusyWithQuestAction = false
-        return true
-    end
+        local stAfter = fetchPlayerStatsSafe(true)
+        local lastAfter = (stAfter and stAfter.ToyTimes and tonumber(stAfter.ToyTimes["Wealth Clock"])) or lastUse
+        if (workspace:GetServerTimeNow() - lastAfter) < cdSec then
+            State.Status = "✅ Odebrano Wealth Clock! Wracam do pracy..."
+            task.wait(0.3)
+            return
+        end
 
-    if VirtualInputMgr then
-        pcall(function()
-            VirtualInputMgr:SendKeyEvent(true, Enum.KeyCode.E, false, game)
-            task.wait(0.06)
-            VirtualInputMgr:SendKeyEvent(false, Enum.KeyCode.E, false, game)
-        end)
-    end
-    local _, _, ab = getActivateButtonText()
-    if ab then clickButtonSafe(ab) end
-    task.wait(0.6)
+        if VirtualInputMgr then
+            pcall(function()
+                VirtualInputMgr:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+                task.wait(0.06)
+                VirtualInputMgr:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+            end)
+        end
+        local _, _, ab = getActivateButtonText()
+        if ab then clickButtonSafe(ab) end
+        task.wait(0.5)
+        State.Status = "✅ Wealth Clock sprawdzony! Wracam do pracy..."
+    end)
 
-    State.Status = "✅ Wealth Clock sprawdzony! Wznawiam..."
     BusyWithQuestAction = false
-    return true
+    setCharNoclip(false)
+    if not okRun then
+        warn("[BSS WealthClock err]:", errRun)
+    end
+    return okRun
 end
 
 task.spawn(function()
@@ -2010,127 +2011,136 @@ task.spawn(function()
     local lastNpcScan = 0
     local lastWealthScan = 0
     while Active do
-        -- 0. Priority: Wealth Clock (pauses all other loops via BusyWithQuestAction until collected!)
-        if State.AutoWealthClock and not State.Converting and not State.ForceConvert and not BusyWithQuestAction and not (State.AutoClaimHive and not findMyHive()) and (os.clock() - lastWealthScan) >= 8.0 then
-            lastWealthScan = os.clock()
-            collectWealthClockIfReady()
-        end
+        local okTick, errTick = pcall(function()
+            -- 0. Priority: Wealth Clock (temporarily pauses other actions, then immediately resumes!)
+            if State.AutoWealthClock and not State.Converting and not State.ForceConvert and not BusyWithQuestAction and not (State.AutoClaimHive and not findMyHive()) and (os.clock() - lastWealthScan) >= 8.0 then
+                lastWealthScan = os.clock()
+                collectWealthClockIfReady()
+            end
 
-        -- 1. Priority: Auto Collect Quest & Auto Get Quest checks (wait until hive claimed if AutoClaimHive ON)
-        if (State.AutoCollectQuest or State.AutoGetQuest) and not State.Converting and not State.ForceConvert and not (State.AutoClaimHive and not findMyHive()) and (os.clock() - lastNpcScan) >= 6.0 then
-            lastNpcScan = os.clock()
-            local stats = fetchPlayerStatsSafe()
-            if stats then
-                local readyList = evaluateQuests(stats)
-                local readyNpcSet = {}
-                for _, rq in ipairs(readyList) do
-                    if rq.npc then readyNpcSet[rq.npc] = true end
-                end
+            -- 1. Priority: Auto Collect Quest & Auto Get Quest checks (wait until hive claimed if AutoClaimHive ON)
+            if (State.AutoCollectQuest or State.AutoGetQuest) and not State.Converting and not State.ForceConvert and not (State.AutoClaimHive and not findMyHive()) and (os.clock() - lastNpcScan) >= 6.0 then
+                lastNpcScan = os.clock()
+                local stats = fetchPlayerStatsSafe()
+                if stats then
+                    local readyList = evaluateQuests(stats)
+                    local readyNpcSet = {}
+                    for _, rq in ipairs(readyList) do
+                        if rq.npc then readyNpcSet[rq.npc] = true end
+                    end
 
-                local npcsW = workspace:FindFirstChild("NPCs")
-                local now = os.clock()
+                    local npcsW = workspace:FindFirstChild("NPCs")
+                    local now = os.clock()
 
-                -- Auto Collect Quest: ONLY fly when NPC actually shows Alert (!) AND is marked Finish/Ready!
-                if State.AutoCollectQuest and npcsW then
-                    for _, info in ipairs(QUEST_NPCS) do
-                        if not (Active and State.AutoCollectQuest) then break end
-                        local npcM = npcsW:FindFirstChild(info.name)
-                        local onCd = NpcVisitCooldown[info.name] and now < NpcVisitCooldown[info.name]
-                        local npcState = stats.NPCs and stats.NPCs[info.name]
-                        local isFinish = readyNpcSet[info.name] or (npcState and npcState.Phase == "Finish")
-                        if npcM and not onCd and getNpcAlertVisible(npcM) and isFinish then
-                            local matchQ = nil
-                            for _, rq in ipairs(readyList) do
-                                if rq.npc == info.name then matchQ = rq; break end
+                    -- Auto Collect Quest: ONLY fly when NPC actually shows Alert (!) AND is marked Finish/Ready!
+                    if State.AutoCollectQuest and npcsW then
+                        for _, info in ipairs(QUEST_NPCS) do
+                            if not (Active and State.AutoCollectQuest) then break end
+                            local npcM = npcsW:FindFirstChild(info.name)
+                            local onCd = NpcVisitCooldown[info.name] and now < NpcVisitCooldown[info.name]
+                            local npcState = stats.NPCs and stats.NPCs[info.name]
+                            local isFinish = readyNpcSet[info.name] or (npcState and npcState.Phase == "Finish")
+                            if npcM and not onCd and getNpcAlertVisible(npcM) and isFinish then
+                                local matchQ = nil
+                                for _, rq in ipairs(readyList) do
+                                    if rq.npc == info.name then matchQ = rq; break end
+                                end
+                                interactWithNpc(info.name, "collect", matchQ and matchQ.name or nil, (matchQ and matchQ.pool) or info.pools[1])
+                                State.QuestsDone = State.QuestsDone + 1
+                                lastQuestScan = 0
                             end
-                            interactWithNpc(info.name, "collect", matchQ and matchQ.name or nil, (matchQ and matchQ.pool) or info.pools[1])
-                            State.QuestsDone = State.QuestsDone + 1
-                            lastQuestScan = 0
                         end
                     end
-                end
 
-                -- Auto Get Quest: ONLY fly when NPC actually shows Alert (!) AND is NOT waiting for turn-in!
-                if State.AutoGetQuest and npcsW then
-                    for _, info in ipairs(QUEST_NPCS) do
-                        if not (Active and State.AutoGetQuest) then break end
-                        local npcM = npcsW:FindFirstChild(info.name)
-                        local onCd = NpcVisitCooldown[info.name] and now < NpcVisitCooldown[info.name]
-                        local npcState = stats.NPCs and stats.NPCs[info.name]
-                        local isFinish = readyNpcSet[info.name] or (npcState and npcState.Phase == "Finish")
-                        if npcM and not onCd and getNpcAlertVisible(npcM) and not isFinish then
-                            interactWithNpc(info.name, "get", nil, info.pools[1])
-                            State.QuestsTaken = State.QuestsTaken + 1
-                            lastQuestScan = 0
+                    -- Auto Get Quest: ONLY fly when NPC actually shows Alert (!) AND is NOT waiting for turn-in!
+                    if State.AutoGetQuest and npcsW then
+                        for _, info in ipairs(QUEST_NPCS) do
+                            if not (Active and State.AutoGetQuest) then break end
+                            local npcM = npcsW:FindFirstChild(info.name)
+                            local onCd = NpcVisitCooldown[info.name] and now < NpcVisitCooldown[info.name]
+                            local npcState = stats.NPCs and stats.NPCs[info.name]
+                            local isFinish = readyNpcSet[info.name] or (npcState and npcState.Phase == "Finish")
+                            if npcM and not onCd and getNpcAlertVisible(npcM) and not isFinish then
+                                interactWithNpc(info.name, "get", nil, info.pools[1])
+                                State.QuestsTaken = State.QuestsTaken + 1
+                                lastQuestScan = 0
+                            end
                         end
                     end
                 end
             end
-        end
 
-        -- 2. Main Farm / Convert / Auto Quest loop (claim free hive FIRST after join!)
-        if not isFarmingActive() and not State.ForceConvert then
-            if State.AllTokens and not BusyWithQuestAction then
-                local root, hum = getCharParts()
-                if root and hum and hum.Health > 0 then
-                    local anyTok = select(1, findNearestAnyToken(root.Position, 150))
-                    if anyTok then
-                        State.Status = "🧲 All Tokens (szukam najbliższych)..."
-                        dashToAnyToken(anyTok)
+            -- 2. Main Farm / Convert / Auto Quest loop (claim free hive FIRST after join!)
+            if not isFarmingActive() and not State.ForceConvert then
+                if State.AllTokens and not BusyWithQuestAction then
+                    local root, hum = getCharParts()
+                    if root and hum and hum.Health > 0 then
+                        local anyTok = select(1, findNearestAnyToken(root.Position, 150))
+                        if anyTok then
+                            State.Status = "🧲 All Tokens (szukam najbliższych)..."
+                            dashToAnyToken(anyTok)
+                        else
+                            task.wait(0.15)
+                        end
                     else
-                        task.wait(0.15)
+                        task.wait(0.18)
                     end
                 else
                     task.wait(0.18)
                 end
+            elseif State.AutoClaimHive and not findMyHive() then
+                local _, claimedPos = ensureClaimedHive()
+                if not claimedPos then
+                    State.Status = "⏳ Brak wolnego ula — czekam przed farmieniem..."
+                    task.wait(2.0)
+                end
             else
-                task.wait(0.18)
-            end
-        elseif State.AutoClaimHive and not findMyHive() then
-            local _, claimedPos = ensureClaimedHive()
-            if not claimedPos then
-                State.Status = "⏳ Brak wolnego ula — czekam przed farmieniem..."
-                task.wait(2.0)
-            end
-        else
-            local pol, cap = getCoreStats()
-            if State.ForceConvert or (State.AutoConvert and cap > 0 and pol >= cap * 0.99) then
-                convertAtHive()
-            elseif State.AutoQuest then
-                if (os.clock() - lastQuestScan) >= 4.0 or not ActiveQuestTarget then
-                    lastQuestScan = os.clock()
-                    local stats = fetchPlayerStatsSafe()
-                    if stats then
-                        local _, best = evaluateQuests(stats)
-                        ActiveQuestTarget = best
-                        if best then
-                            State.QuestStatus = string.format("📜 %s (%.0f%% | ~%ds)",
-                                best.name, best.avgPct * 100, math.floor(best.totalEstSec))
-                        else
-                            State.QuestStatus = "📜 Brak prostych questów (zbieram na najlepszym polu)"
+                local pol, cap = getCoreStats()
+                if State.ForceConvert or (State.AutoConvert and cap > 0 and pol >= cap * 0.99) then
+                    convertAtHive()
+                elseif State.AutoQuest then
+                    if (os.clock() - lastQuestScan) >= 4.0 or not ActiveQuestTarget then
+                        lastQuestScan = os.clock()
+                        local stats = fetchPlayerStatsSafe()
+                        if stats then
+                            local _, best = evaluateQuests(stats)
+                            ActiveQuestTarget = best
+                            if best then
+                                State.QuestStatus = string.format("📜 %s (%.0f%% | ~%ds)",
+                                    best.name, best.avgPct * 100, math.floor(best.totalEstSec))
+                            else
+                                State.QuestStatus = "📜 Brak prostych questów (zbieram na najlepszym polu)"
+                            end
                         end
                     end
-                end
 
-                if ActiveQuestTarget and ActiveQuestTarget.taskInfo then
-                    local tObj = ActiveQuestTarget.taskInfo.task
-                    if tObj.Type == "Defeat Monsters" then
-                        if not executeMonsterTask(tObj) then
-                            -- Fallback to best field while mob spawners cool down
-                            farmOneCycleOnField(State.SelectedField, "📜 ")
+                    if ActiveQuestTarget and ActiveQuestTarget.taskInfo then
+                        local tObj = ActiveQuestTarget.taskInfo.task
+                        if tObj.Type == "Defeat Monsters" then
+                            if not executeMonsterTask(tObj) then
+                                farmOneCycleOnField(State.SelectedField, "📜 ")
+                            end
+                        else
+                            local statsNow = fetchPlayerStatsSafe()
+                            local unlocked = statsNow and statsNow.UnlockedCells or 35
+                            local targetField = tObj.Zone or getFieldForColor(tObj.Color, unlocked)
+                            farmOneCycleOnField(targetField, "📜 ")
                         end
                     else
-                        local statsNow = fetchPlayerStatsSafe()
-                        local unlocked = statsNow and statsNow.UnlockedCells or 35
-                        local targetField = tObj.Zone or getFieldForColor(tObj.Color, unlocked)
-                        farmOneCycleOnField(targetField, "📜 ")
+                        farmOneCycleOnField(State.SelectedField, "")
                     end
                 else
                     farmOneCycleOnField(State.SelectedField, "")
                 end
-            else
-                farmOneCycleOnField(State.SelectedField, "")
             end
+        end)
+        if not okTick then
+            warn("[BSS MainLoop err]:", errTick)
+            BusyWithQuestAction = false
+            State.Converting = false
+            setCollectorActive(false)
+            setCharNoclip(false)
+            task.wait(0.5)
         end
     end
 end)
