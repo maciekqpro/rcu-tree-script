@@ -645,11 +645,12 @@ local function convertAtHive()
 
     task.wait(0.45)
 
-    -- Trigger conversion safely via E key -> ActivateButton -> HiveCommand (never double-toggle same tick!)
+    -- Trigger conversion safely (check hive.Phase + ActivateButton + 5s grace period so bees never get canceled!)
     local lastPollen, _, _ = getCoreStats()
-    local lastDropAt = os.clock() - 1.5
+    local lastDropAt = os.clock() - 5.0
     local startToggleAt = 0
     local toggleAttempt = 0
+    local phaseVal = hive and hive:FindFirstChild("Phase")
 
     while Active and (isFarmingActive() or State.ForceConvert) do
         local pol, cap = getCoreStats()
@@ -673,9 +674,11 @@ local function convertAtHive()
 
             local vis, btnTxt, ab = getActivateButtonText()
             local lowTxt = btnTxt:lower()
-            local isMaking = vis and (lowTxt:find("stop") ~= nil)
+            local hiveMaking = phaseVal and tostring(phaseVal.Value) ~= "Idle"
+            local btnStop = vis and (lowTxt:find("stop") ~= nil or lowTxt:find("cancel") ~= nil)
+            local isMaking = hiveMaking or btnStop
 
-            if not isMaking and (os.clock() - lastDropAt) >= 1.2 and (os.clock() - startToggleAt) >= 1.8 then
+            if not isMaking and (os.clock() - lastDropAt) >= 4.5 and (os.clock() - startToggleAt) >= 5.0 then
                 startToggleAt = os.clock()
                 toggleAttempt = toggleAttempt + 1
                 if toggleAttempt % 2 == 1 and VirtualInputMgr then
