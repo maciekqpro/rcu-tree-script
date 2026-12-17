@@ -85,6 +85,7 @@ local State = {
     AutoWealthClock   = true,
     AutoPlanters      = true,
     AutoSprout        = true,
+    AutoPuffshroom    = false,
     AutoQuest         = false,
     SelectedQuestBear = "Black Bear",
     BearDrawerOpen    = false,
@@ -100,6 +101,7 @@ local State = {
     QuestStatus       = "Questy: Wyłączone (wybierz misia z szuflady)",
     PlanterStatus     = "Plantery: Skanuję...",
     SproutStatus      = "Sprouty: Szukam...",
+    PuffStatus        = "Puffshroom: OFF",
     ConvertedRuns     = 0,
     QuestsDone        = 0,
     QuestsTaken       = 0,
@@ -135,6 +137,7 @@ local function saveConfig(activeFlag)
             autoWealthClock   = State.AutoWealthClock == true,
             autoPlanters      = State.AutoPlanters == true,
             autoSprout        = State.AutoSprout == true,
+            autoPuffshroom    = State.AutoPuffshroom == true,
             autoQuest         = State.AutoQuest == true,
             selectedQuestBear = State.SelectedQuestBear,
             autoAttach        = State.AutoAttach == true,
@@ -168,6 +171,7 @@ local function loadConfig()
     if type(dec.autoWealthClock) == "boolean" then State.AutoWealthClock = dec.autoWealthClock end
     if type(dec.autoPlanters) == "boolean" then State.AutoPlanters = dec.autoPlanters end
     if type(dec.autoSprout) == "boolean" then State.AutoSprout = dec.autoSprout end
+    if type(dec.autoPuffshroom) == "boolean" then State.AutoPuffshroom = dec.autoPuffshroom end
     if type(dec.autoAttach) == "boolean" then State.AutoAttach = dec.autoAttach end
     if type(dec.autoClaimHive) == "boolean" then State.AutoClaimHive = dec.autoClaimHive end
     if type(dec.minimized) == "boolean" then State.Minimized = dec.minimized end
@@ -193,16 +197,17 @@ local BusyWithQuestAction = false
 local BusyWithPlanter = false
 local BusyWithSprout = false
 local SproutState = { model = nil, field = nil, lootUntil = 0 }
+local PuffState = { busy = false, model = nil, field = nil, pos = nil, lootUntil = 0 }
 local GuiBusy = false
 local PlanterInterruptAt = 0
 local setCollectorActive = function() end
 
 local function isFarmingActive()
-    return State.AutoFarm or State.AutoQuest or BusyWithSprout
+    return State.AutoFarm or State.AutoQuest or BusyWithSprout or PuffState.busy
 end
 
 local function isAnyLoopActive()
-    return State.AutoFarm or State.ForceConvert or State.AutoQuest or State.AutoWealthClock or State.AutoPlanters or State.AutoSprout or BusyWithPlanter or BusyWithSprout or ClaimingHiveNow
+    return State.AutoFarm or State.ForceConvert or State.AutoQuest or State.AutoWealthClock or State.AutoPlanters or State.AutoSprout or State.AutoPuffshroom or BusyWithPlanter or BusyWithSprout or PuffState.busy or ClaimingHiveNow
 end
 
 -- ============================================================================
@@ -2285,8 +2290,9 @@ end
 -- AUTO PLANTERS (HARVEST + 30S FIELD TOKENS + PLANT FROM ACTIVES / EGGS TAB)
 -- ============================================================================
 local PLANTER_TARGETS = {
-    { name = "Plastic Planter", eggKey = "PlasticPlanter", field = "Rose Field" },
-    { name = "Candy Planter",   eggKey = "CandyPlanter",   field = "Pineapple Patch" },
+    { name = "Plastic Planter",   eggKey = "PlasticPlanter",  short = "Pl", field = "Rose Field" },
+    { name = "Candy Planter",     eggKey = "CandyPlanter",    short = "Cn", field = "Pineapple Patch" },
+    { name = "Blue Clay Planter", eggKey = "BlueClayPlanter", short = "BC", field = "Pine Tree Forest" },
 }
 local PlanterRetryAt = {}
 
@@ -2407,7 +2413,7 @@ local function inspectPlantersState(forceStats)
     local statusParts = {}
 
     for _, t in ipairs(PLANTER_TARGETS) do
-        local inv = tonumber(eggs[t.eggKey]) or 0
+        local inv = tonumber(eggs[t.eggKey] or eggs[t.name]) or 0
         local allowFallbackField = (inv == 0) and t.field or nil
         local placed = findMyPlacedPlanter(t.name, allowFallbackField)
         local needHarvest = false
@@ -2423,7 +2429,7 @@ local function inspectPlantersState(forceStats)
             needPlant = true
         end
 
-        local shortName = t.name:gsub(" Planter", "")
+        local shortName = t.short or t.name:gsub(" Planter", "")
         if placed then
             table.insert(statusParts, string.format("%s:%.0f%%", shortName, math.clamp(placed.growth * 100, 0, 100)))
         elseif inv > 0 then
@@ -2962,6 +2968,47 @@ local function findActiveSprout(unlockedBees)
     return bestModel, bestField
 end
 
+local function findActivePuffshroom(unlockedBees, preferField)
+    local hap = workspace:FindFirstChild("Happenings")
+    local folder = (hap and hap:FindFirstChild("Puffshrooms")) or workspace:FindFirstChild("Puffshrooms")
+    if not folder then return nil, nil, nil end
+    local bestModel, bestField, bestPos, bestScore = nil, nil, nil, 999999
+    local root = select(1, getCharParts())
+    local myPos = root and root.Position or Vector3.zero
+    for _, pf in ipairs(folder:GetChildren()) do
+        if pf:IsA("Model") or pf:IsA("BasePart") then
+            local pos = nil
+            if pf:IsA("BasePart") then
+                pos = pf.Position
+            else
+                local top = pf:FindFirstChild("Puffball Top") or pf:FindFirstChild("Stem") or pf.PrimaryPart or pf:FindFirstChildWhichIsA("BasePart")
+                if top then
+                    pos = top.Position
+                else
+                    local okP, cf = pcall(function() return pf:GetPivot() end)
+                    if okP and cf then pos = cf.Position end
+                end
+            end
+            if pos then
+                local fName = getClosestFieldToPos(pos)
+                if fName and getFieldUnlockRequirement(fName) <= unlockedBees then
+                    local score = (pos - myPos).Magnitude
+                    if preferField and fName == preferField then
+                        score = score - 5000
+                    end
+                    if score < bestScore then
+                        bestScore = score
+                        bestModel = pf
+                        bestField = fName
+                        bestPos = pos
+                    end
+                end
+            end
+        end
+    end
+    return bestModel, bestField, bestPos
+end
+
 task.spawn(function()
     local lastQuestScan = 0
     local lastWealthScan = 0
@@ -2982,7 +3029,7 @@ task.spawn(function()
 
             local pol, cap = getCoreStats()
             -- Priority 1: Convert at hive when backpack full (or forced)
-            if State.ForceConvert or ((isFarmingActive() or BusyWithSprout) and State.AutoConvert and cap > 0 and pol >= cap * 0.99) then
+            if State.ForceConvert or ((isFarmingActive() or BusyWithSprout or PuffState.busy) and State.AutoConvert and cap > 0 and pol >= cap * 0.99) then
                 convertAtHive()
                 return
             end
@@ -2999,14 +3046,93 @@ task.spawn(function()
                 end
             end
 
-            -- Priority 3: Auto Sprout (farm until sprout destroyed, then collect tokens for 60s)
-            if State.AutoSprout and not BusyWithPlanter and not BusyWithQuestAction then
+            -- Priority 3: Auto Puffshroom (destroy puffshrooms -> 8s token loot while detecting chained spawns)
+            if State.AutoPuffshroom and not BusyWithPlanter and not BusyWithQuestAction and not BusyWithSprout then
+                local statsP = fetchPlayerStatsSafe()
+                local unlockedP = getUnlockedBeeCount(statsP)
+                if PuffState.busy then
+                    if PuffState.model and not PuffState.model.Parent then
+                        PuffState.model = nil
+                        PuffState.pos = nil
+                        PuffState.lootUntil = os.clock() + 8.0
+                    end
+                    if PuffState.lootUntil > 0 then
+                        -- During 8s loot window, watch for chained puffshrooms!
+                        local nextM, nextF, nextPos = findActivePuffshroom(unlockedP, PuffState.field)
+                        if nextM and nextF == PuffState.field then
+                            -- New puffshroom spawned on the SAME field -> attack immediately
+                            PuffState.model = nextM
+                            PuffState.pos = nextPos
+                            PuffState.lootUntil = 0
+                            State.PuffStatus = "🍄 Biję: " .. tostring(nextF)
+                            farmOneCycleOnField(nextF, "🍄 PUFF | ")
+                            return
+                        end
+                        local rem = math.ceil(PuffState.lootUntil - os.clock())
+                        if rem <= 0 then
+                            if nextM and nextF then
+                                -- Chained puffshroom on another field -> go directly to it
+                                PuffState.model = nextM
+                                PuffState.field = nextF
+                                PuffState.pos = nextPos
+                                PuffState.lootUntil = 0
+                                State.PuffStatus = "🍄 Biję: " .. tostring(nextF)
+                                farmOneCycleOnField(nextF, "🍄 PUFF | ")
+                                return
+                            else
+                                PuffState.busy = false
+                                PuffState.field = nil
+                                PuffState.pos = nil
+                                PuffState.lootUntil = 0
+                                State.PuffStatus = "Puffshroom: Szukam..."
+                                State.SelectedField = State.SavedField or State.SelectedField
+                            end
+                        else
+                            State.PuffStatus = string.format("🍄 Dropy: %s (%ds)", tostring(PuffState.field), rem)
+                            farmOneCycleOnField(PuffState.field, string.format("🍄 Dropy %ds | ", rem))
+                            return
+                        end
+                    elseif PuffState.model and PuffState.field then
+                        State.PuffStatus = "🍄 Biję: " .. tostring(PuffState.field)
+                        farmOneCycleOnField(PuffState.field, "🍄 PUFF | ")
+                        return
+                    else
+                        PuffState.busy = false
+                    end
+                else
+                    local pfModel, pfField, pfPos = findActivePuffshroom(unlockedP)
+                    if pfModel and pfField then
+                        PuffState.model = pfModel
+                        PuffState.field = pfField
+                        PuffState.pos = pfPos
+                        PuffState.lootUntil = 0
+                        PuffState.busy = true
+                        State.PuffStatus = "🍄 Biję: " .. tostring(pfField)
+                        farmOneCycleOnField(pfField, "🍄 PUFF | ")
+                        return
+                    else
+                        State.PuffStatus = "Puffshroom: Szukam..."
+                    end
+                end
+            elseif not State.AutoPuffshroom then
+                if PuffState.busy then
+                    PuffState.busy = false
+                    PuffState.model = nil
+                    PuffState.field = nil
+                    PuffState.pos = nil
+                    PuffState.lootUntil = 0
+                end
+                State.PuffStatus = "Puffshroom: OFF"
+            end
+
+            -- Priority 4: Auto Sprout (farm until sprout destroyed, then collect tokens for 30s)
+            if State.AutoSprout and not BusyWithPlanter and not BusyWithQuestAction and not PuffState.busy then
                 local statsS = fetchPlayerStatsSafe()
                 local unlockedS = getUnlockedBeeCount(statsS)
                 if BusyWithSprout then
                     if SproutState.model and not SproutState.model.Parent then
                         SproutState.model = nil
-                        SproutState.lootUntil = os.clock() + 60.0
+                        SproutState.lootUntil = os.clock() + 30.0
                     end
                     if SproutState.lootUntil > 0 then
                         local rem = math.ceil(SproutState.lootUntil - os.clock())
@@ -3052,8 +3178,8 @@ task.spawn(function()
                 State.SproutStatus = "Sprouty: OFF"
             end
 
-            -- Priority 4: Wealth Clock outside AutoQuest (during AutoQuest it runs strictly between quests!)
-            if State.AutoWealthClock and not State.AutoQuest and not State.Converting and not State.ForceConvert and not BusyWithQuestAction and not BusyWithPlanter and not BusyWithSprout and (os.clock() - lastWealthScan) >= 8.0 then
+            -- Priority 5: Wealth Clock outside AutoQuest (during AutoQuest it runs strictly between quests!)
+            if State.AutoWealthClock and not State.AutoQuest and not State.Converting and not State.ForceConvert and not BusyWithQuestAction and not BusyWithPlanter and not BusyWithSprout and not PuffState.busy and (os.clock() - lastWealthScan) >= 8.0 then
                 lastWealthScan = os.clock()
                 collectWealthClockIfReady()
                 return
@@ -3146,6 +3272,7 @@ task.spawn(function()
             BusyWithQuestAction = false
             BusyWithPlanter = false
             BusyWithSprout = false
+            PuffState.busy = false
             GuiBusy = false
             State.Converting = false
             setCollectorActive(false)
@@ -3266,7 +3393,7 @@ Pill.Parent = gui
 Instance.new("UICorner", Pill).CornerRadius = UDim.new(0, 15)
 
 local Main = Instance.new("Frame")
-Main.Size = UDim2.new(0, 356, 0, 492)
+Main.Size = UDim2.new(0, 356, 0, 524)
 Main.Position = UDim2.new(0, 16, 0, 56)
 Main.BackgroundColor3 = Color3.fromRGB(18, 20, 28)
 Main.BorderSizePixel = 0
@@ -3287,8 +3414,8 @@ local function updateScale()
     if not cam then return end
     local vp = cam.ViewportSize
     local vy, vx = vp.Y, vp.X
-    if vy > 0 and vy < 620 then
-        MainScale.Scale = math.clamp((vy - 34) / 510, 0.45, 0.94)
+    if vy > 0 and vy < 650 then
+        MainScale.Scale = math.clamp((vy - 34) / 542, 0.44, 0.94)
     elseif vx > 0 and vx < 420 then
         MainScale.Scale = math.clamp((vx - 20) / 370, 0.58, 0.94)
     else
@@ -3456,14 +3583,15 @@ local AllTokensBtn   = makeBtn(Main, "🧲 ALL TOKENS: OFF",  UDim2.new(0, 10, 0
 local WealthClockBtn = makeBtn(Main, "⏰ WEALTH CLOCK: OFF", UDim2.new(0.5, 4, 0, 366), UDim2.new(0.5, -14, 0, 26), Color3.fromRGB(65, 70, 85))
 local PlantersBtn    = makeBtn(Main, "🪴 PLANTERS: ON",     UDim2.new(0, 10, 0, 398), UDim2.new(0.5, -14, 0, 26), Color3.fromRGB(55, 145, 75))
 local SproutBtn      = makeBtn(Main, "🌱 AUTO SPROUT: ON",  UDim2.new(0, 10, 0, 430), UDim2.new(0.5, -14, 0, 26), Color3.fromRGB(45, 160, 105))
-AttachBtn.TextSize = 10; ClaimHiveBtn.TextSize = 10; AllTokensBtn.TextSize = 10; WealthClockBtn.TextSize = 10; PlantersBtn.TextSize = 10; SproutBtn.TextSize = 10
+local PuffBtn        = makeBtn(Main, "🍄 PUFFSHROOM: OFF",  UDim2.new(0, 10, 0, 462), UDim2.new(0.5, -14, 0, 26), Color3.fromRGB(65, 70, 85))
+AttachBtn.TextSize = 10; ClaimHiveBtn.TextSize = 10; AllTokensBtn.TextSize = 10; WealthClockBtn.TextSize = 10; PlantersBtn.TextSize = 10; SproutBtn.TextSize = 10; PuffBtn.TextSize = 10
 
 local PlanterLbl = Instance.new("TextLabel")
 PlanterLbl.Size = UDim2.new(0.5, -14, 0, 26)
 PlanterLbl.Position = UDim2.new(0.5, 4, 0, 398)
 PlanterLbl.Text = State.PlanterStatus
 PlanterLbl.TextColor3 = Color3.fromRGB(165, 240, 175)
-PlanterLbl.TextSize = 9
+PlanterLbl.TextSize = 8
 PlanterLbl.Font = Enum.Font.GothamBold
 PlanterLbl.TextWrapped = true
 PlanterLbl.BackgroundColor3 = Color3.fromRGB(24, 30, 38)
@@ -3484,6 +3612,19 @@ SproutLbl.BorderSizePixel = 0
 SproutLbl.Parent = Main
 Instance.new("UICorner", SproutLbl).CornerRadius = UDim.new(0, 6)
 
+local PuffLbl = Instance.new("TextLabel")
+PuffLbl.Size = UDim2.new(0.5, -14, 0, 26)
+PuffLbl.Position = UDim2.new(0.5, 4, 0, 462)
+PuffLbl.Text = State.PuffStatus
+PuffLbl.TextColor3 = Color3.fromRGB(235, 175, 255)
+PuffLbl.TextSize = 9
+PuffLbl.Font = Enum.Font.GothamBold
+PuffLbl.TextWrapped = true
+PuffLbl.BackgroundColor3 = Color3.fromRGB(24, 30, 38)
+PuffLbl.BorderSizePixel = 0
+PuffLbl.Parent = Main
+Instance.new("UICorner", PuffLbl).CornerRadius = UDim.new(0, 6)
+
 local Footer = Instance.new("TextLabel")
 Footer.Size = UDim2.new(1, -20, 0, 18)
 Footer.Position = UDim2.new(0, 10, 1, -22)
@@ -3503,6 +3644,7 @@ local function refreshUI()
     QuestLbl.Text = State.QuestStatus
     PlanterLbl.Text = State.PlanterStatus
     SproutLbl.Text = State.SproutStatus
+    PuffLbl.Text = State.PuffStatus
 
     DrawerBtn.Text = string.format("🗺️ Kraina: %s  %s", State.SelectedField, State.DrawerOpen and "▲" or "▼")
     DrawerFrame.Visible = State.DrawerOpen
@@ -3550,6 +3692,9 @@ local function refreshUI()
 
     SproutBtn.Text = State.AutoSprout and "🌱 AUTO SPROUT: ON" or "🌱 AUTO SPROUT: OFF"
     SproutBtn.BackgroundColor3 = State.AutoSprout and Color3.fromRGB(45, 160, 105) or Color3.fromRGB(65, 70, 85)
+
+    PuffBtn.Text = State.AutoPuffshroom and "🍄 PUFFSHROOM: ON" or "🍄 PUFFSHROOM: OFF"
+    PuffBtn.BackgroundColor3 = State.AutoPuffshroom and Color3.fromRGB(155, 75, 185) or Color3.fromRGB(65, 70, 85)
 end
 
 local function shutdownAll()
@@ -3559,9 +3704,11 @@ local function shutdownAll()
     State.AutoQuest = false
     State.AutoPlanters = false
     State.AutoSprout = false
+    State.AutoPuffshroom = false
     State.ForceConvert = false
     BusyWithPlanter = false
     BusyWithSprout = false
+    PuffState.busy = false
     GuiBusy = false
     setCollectorActive(false)
     setCharNoclip(false)
@@ -3699,6 +3846,22 @@ SproutBtn.MouseButton1Click:Connect(function()
         State.SproutStatus = "Sprouty: OFF"
     else
         State.SproutStatus = "Sprouty: Szukam..."
+    end
+    saveConfig(true)
+    refreshUI()
+end)
+
+PuffBtn.MouseButton1Click:Connect(function()
+    State.AutoPuffshroom = not State.AutoPuffshroom
+    if not State.AutoPuffshroom then
+        PuffState.busy = false
+        PuffState.model = nil
+        PuffState.field = nil
+        PuffState.pos = nil
+        PuffState.lootUntil = 0
+        State.PuffStatus = "Puffshroom: OFF"
+    else
+        State.PuffStatus = "Puffshroom: Szukam..."
     end
     saveConfig(true)
     refreshUI()
