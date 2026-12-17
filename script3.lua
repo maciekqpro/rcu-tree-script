@@ -84,7 +84,7 @@ local State = {
     AllTokens         = false,
     AutoWealthClock   = true,
     AutoPlanters      = true,
-    AutoSprout        = false,
+    AutoSprout        = true,
     AutoQuest         = false,
     SelectedQuestBear = "Black Bear",
     BearDrawerOpen    = false,
@@ -99,7 +99,7 @@ local State = {
     Status            = "Gotowy. Uruchamiam domyślne moduły...",
     QuestStatus       = "Questy: Wyłączone (wybierz misia z szuflady)",
     PlanterStatus     = "Plantery: Skanuję...",
-    SproutStatus      = "Sprouty: OFF",
+    SproutStatus      = "Sprouty: Szukam...",
     ConvertedRuns     = 0,
     QuestsDone        = 0,
     QuestsTaken       = 0,
@@ -186,7 +186,6 @@ local function loadConfig()
 end
 
 loadConfig()
-State.AutoSprout = true
 saveConfig(true)
 
 local ClaimingHiveNow = false
@@ -2291,51 +2290,114 @@ local PLANTER_TARGETS = {
 }
 local PlanterRetryAt = {}
 
+local function parsePlanterGrowthValue(bulb, pGui)
+    local gpVal = (bulb and bulb:FindFirstChild("GrowthPercent")) or (pGui and pGui.Parent and pGui.Parent:FindFirstChild("GrowthPercent"))
+    if gpVal and gpVal:IsA("NumberValue") then
+        return gpVal.Value
+    end
+    if pGui then
+        for _, lbl in ipairs(pGui:GetDescendants()) do
+            if lbl:IsA("TextLabel") and #lbl.Text > 0 then
+                local lowTxt = lbl.Text:lower()
+                if lowTxt:find("ready", 1, true) then
+                    return 1.0
+                end
+                local pctNum = tonumber(lbl.Text:match("([%d%.]+)%s*%%"))
+                if pctNum then
+                    return pctNum / 100
+                end
+            end
+        end
+    end
+    return nil
+end
+
 local function findMyPlacedPlanter(planterName, fallbackField)
     local folder = workspace:FindFirstChild("Planters")
     if not folder then return nil end
     local lowTarget = planterName:lower()
-    local fallbackCandidate = nil
-    local fPos = fallbackField and select(1, getFieldBounds(fallbackField)) or nil
 
-    for _, m in ipairs(folder:GetChildren()) do
-        if m:IsA("Model") and m.Name:lower() == lowTarget then
-            local bulb = m:FindFirstChild("PlanterBulb")
-            local pGui = (bulb and bulb:FindFirstChild("Planter Gui")) or m:FindFirstChild("Planter Gui", true)
-            local gpVal = (bulb and bulb:FindFirstChild("GrowthPercent")) or m:FindFirstChild("GrowthPercent", true)
-            local growth = (gpVal and gpVal:IsA("NumberValue")) and gpVal.Value or nil
-            local pos = (bulb and bulb:IsA("BasePart") and bulb.Position) or nil
-            if not pos then
-                local okP, cf = pcall(function() return m:GetPivot() end)
-                pos = (okP and cf) and cf.Position or nil
+    -- Collect all models matching planterName in workspace.Planters
+    local matchingModels = {}
+    for _, ch in ipairs(folder:GetChildren()) do
+        if ch:IsA("Model") and ch.Name:lower() == lowTarget then
+            local okP, cf = pcall(function() return ch:GetPivot() end)
+            if okP and cf then
+                table.insert(matchingModels, { model = ch, pos = cf.Position })
             end
-            if pos then
-                if pGui then
-                    local lbl = pGui:FindFirstChildWhichIsA("TextLabel", true)
-                    if not growth and lbl then
-                        local pctNum = tonumber(tostring(lbl.Text):match("([%d%.]+)%%"))
-                        if pctNum then growth = pctNum / 100 end
+        end
+    end
+
+    -- 1. Primary: find our own PlanterBulb (has "Planter Gui") anywhere inside workspace.Planters
+    --    In BSS, PlanterBulb is a sibling of the planter Model inside workspace.Planters!
+    for _, desc in ipairs(folder:GetDescendants()) do
+        if desc.Name == "PlanterBulb" and desc:IsA("BasePart") then
+            local pGui = desc:FindFirstChild("Planter Gui")
+            if pGui then
+                local matchedByText = false
+                for _, lbl in ipairs(pGui:GetDescendants()) do
+                    if lbl:IsA("TextLabel") and lbl.Text:lower():find(lowTarget, 1, true) then
+                        matchedByText = true
+                        break
                     end
+                end
+
+                local matchedModel = nil
+                local bestDist = 18
+                for _, mm in ipairs(matchingModels) do
+                    local d2d = (Vector2.new(desc.Position.X - mm.pos.X, desc.Position.Z - mm.pos.Z)).Magnitude
+                    if d2d < bestDist then
+                        bestDist = d2d
+                        matchedModel = mm.model
+                    end
+                end
+                if not matchedModel and desc.Parent and desc.Parent:IsA("Model") and desc.Parent.Name:lower() == lowTarget then
+                    matchedModel = desc.Parent
+                end
+
+                if matchedByText or matchedModel then
+                    local growth = parsePlanterGrowthValue(desc, pGui) or 0
                     return {
                         name = planterName,
-                        model = m,
-                        pos = pos,
-                        growth = growth or 0,
-                        field = getClosestFieldToPos(pos),
-                    }
-                elseif fPos and (Vector2.new(pos.X - fPos.X, pos.Z - fPos.Z)).Magnitude < 95 then
-                    fallbackCandidate = {
-                        name = planterName,
-                        model = m,
-                        pos = pos,
-                        growth = growth or 0,
-                        field = fallbackField,
+                        model = matchedModel or desc,
+                        bulb = desc,
+                        pos = desc.Position,
+                        growth = growth,
+                        field = getClosestFieldToPos(desc.Position),
                     }
                 end
             end
         end
     end
-    return fallbackCandidate
+
+    -- 2. Fallback: model without streamed Planter Gui on its target field (only when inv == 0)
+    local fPos = fallbackField and select(1, getFieldBounds(fallbackField)) or nil
+    if fPos then
+        for _, mm in ipairs(matchingModels) do
+            if (Vector2.new(mm.pos.X - fPos.X, mm.pos.Z - fPos.Z)).Magnitude < 95 then
+                -- Check if any sibling PlanterBulb sits on the same spot
+                local nearBulb, nearGrowth = nil, nil
+                for _, ch in ipairs(folder:GetChildren()) do
+                    if ch.Name == "PlanterBulb" and ch:IsA("BasePart") then
+                        if (Vector2.new(ch.Position.X - mm.pos.X, ch.Position.Z - mm.pos.Z)).Magnitude < 18 then
+                            nearBulb = ch
+                            nearGrowth = parsePlanterGrowthValue(ch, ch:FindFirstChild("Planter Gui"))
+                            break
+                        end
+                    end
+                end
+                return {
+                    name = planterName,
+                    model = mm.model,
+                    bulb = nearBulb,
+                    pos = mm.pos,
+                    growth = nearGrowth or 0,
+                    field = fallbackField,
+                }
+            end
+        end
+    end
+    return nil
 end
 
 local function inspectPlantersState(forceStats)
@@ -2470,6 +2532,13 @@ local function collectPlanterDrops(fieldName, durationSec)
     end
 end
 
+local function isPlacedPlanterGone(placed)
+    if not placed then return true end
+    if placed.bulb and not placed.bulb.Parent then return true end
+    if placed.model and not placed.model.Parent then return true end
+    return false
+end
+
 local function harvestMyPlanter(item)
     local placed = item.placed
     if not placed then return false end
@@ -2491,7 +2560,7 @@ local function harvestMyPlanter(item)
     local qb = sg and sg:FindFirstChild("QuestionBox")
 
     for attempt = 1, 3 do
-        if not placed.model.Parent then break end
+        if isPlacedPlanterGone(placed) then break end
 
         -- Ensure we stand right at the planter center before pressing E
         local root = select(1, getCharParts())
@@ -2513,12 +2582,14 @@ local function harvestMyPlanter(item)
                     VirtualInputMgr:SendKeyEvent(false, Enum.KeyCode.E, false, game)
                 end)
             end
-            task.wait(0.4)
+            task.wait(0.45)
         end
 
-        local qEnd = os.clock() + 1.1
+        if isPlacedPlanterGone(placed) then break end
+
+        local qEnd = os.clock() + 1.0
         while Active and os.clock() < qEnd do
-            if not placed.model.Parent then break end
+            if isPlacedPlanterGone(placed) then break end
             if confirmPlanterQuestionBox() then
                 task.wait(0.6)
                 break
@@ -2526,15 +2597,16 @@ local function harvestMyPlanter(item)
             task.wait(0.1)
         end
 
-        if placed.model.Parent and attempt == 3 and PlanterCollectEv then
+        if not isPlacedPlanterGone(placed) and attempt == 3 and PlanterCollectEv then
             pcall(function() PlanterCollectEv:FireServer(placed.name) end)
             pcall(function() PlanterCollectEv:FireServer(placed.model) end)
+            if placed.bulb then pcall(function() PlanterCollectEv:FireServer(placed.bulb) end) end
             task.wait(0.45)
         end
-        if not placed.model.Parent then break end
+        if isPlacedPlanterGone(placed) then break end
     end
 
-    if not placed.model.Parent then
+    if isPlacedPlanterGone(placed) then
         State.Status = "🪴 Zebrano " .. placed.name .. "! Zbieram tokeny (30s)..."
         collectPlanterDrops(fieldName, 30.0)
         return true
@@ -3383,7 +3455,7 @@ local ClaimHiveBtn   = makeBtn(Main, "🏠 CLAIM HIVE: ON",   UDim2.new(0.5, 4, 
 local AllTokensBtn   = makeBtn(Main, "🧲 ALL TOKENS: OFF",  UDim2.new(0, 10, 0, 366), UDim2.new(0.5, -14, 0, 26), Color3.fromRGB(65, 70, 85))
 local WealthClockBtn = makeBtn(Main, "⏰ WEALTH CLOCK: OFF", UDim2.new(0.5, 4, 0, 366), UDim2.new(0.5, -14, 0, 26), Color3.fromRGB(65, 70, 85))
 local PlantersBtn    = makeBtn(Main, "🪴 PLANTERS: ON",     UDim2.new(0, 10, 0, 398), UDim2.new(0.5, -14, 0, 26), Color3.fromRGB(55, 145, 75))
-local SproutBtn      = makeBtn(Main, "🌱 AUTO SPROUT: OFF", UDim2.new(0, 10, 0, 430), UDim2.new(0.5, -14, 0, 26), Color3.fromRGB(65, 70, 85))
+local SproutBtn      = makeBtn(Main, "🌱 AUTO SPROUT: ON",  UDim2.new(0, 10, 0, 430), UDim2.new(0.5, -14, 0, 26), Color3.fromRGB(45, 160, 105))
 AttachBtn.TextSize = 10; ClaimHiveBtn.TextSize = 10; AllTokensBtn.TextSize = 10; WealthClockBtn.TextSize = 10; PlantersBtn.TextSize = 10; SproutBtn.TextSize = 10
 
 local PlanterLbl = Instance.new("TextLabel")
