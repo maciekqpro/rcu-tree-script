@@ -36,6 +36,8 @@ local GivePoolEv      = Events and Events:FindFirstChild("GiveQuestFromPool")
 local CompleteQuestEv = Events and Events:FindFirstChild("CompleteQuest")
 local CompletePoolEv  = Events and Events:FindFirstChild("CompleteQuestFromPool")
 local ToyEventEv      = Events and Events:FindFirstChild("ToyEvent")
+local PlanterCollectEv = Events and Events:FindFirstChild("PlanterModelCollect")
+local PlayerActivesEv  = Events and Events:FindFirstChild("PlayerActivesCommand")
 
 local Active = true
 local Conns = {}
@@ -65,28 +67,42 @@ local FIELDS = {
     { name = "Pepper Patch",       tag = "35🐝" },
 }
 
+local QUEST_BEARS = {
+    { name = "Black Bear",   tag = "0🐝",  note = "75 + powtarz." },
+    { name = "Mother Bear",  tag = "0🐝",  note = "14 questów"    },
+    { name = "Panda Bear",   tag = "5🐝",  note = "28 questów"    },
+    { name = "Science Bear", tag = "10🐝", note = "31 questów"    },
+    { name = "Dapper Bear",  tag = "10🐝", note = "17 questów"    },
+    { name = "Polar Bear",   tag = "15🐝", note = "20 losowych"   },
+    { name = "Spirit Bear",  tag = "35🐝", note = "30 questów"    },
+}
+
 local State = {
-    AutoFarm         = true,
-    AutoConvert      = true,
-    CollectTokens    = true,
-    AllTokens        = false,
-    AutoWealthClock  = false,
-    AutoQuest        = false,
-    AutoCollectQuest = false,
-    AutoGetQuest     = false,
-    AutoAttach       = true,
-    AutoClaimHive    = true,
-    Minimized        = false,
-    SelectedField = "Pepper Patch",
-    SavedField = "Pepper Patch",
-    DrawerOpen       = false,
-    ForceConvert     = false,
-    Converting       = false,
-    Status           = "Gotowy. Wybierz krainę z szuflady i włącz Auto Farm.",
-    QuestStatus      = "Questy: Wyłączone (wszystkie 3 opcje OFF)",
-    ConvertedRuns    = 0,
-    QuestsDone       = 0,
-    QuestsTaken      = 0,
+    AutoFarm          = true,
+    AutoConvert       = true,
+    CollectTokens     = true,
+    AllTokens         = false,
+    AutoWealthClock   = true,
+    AutoPlanters      = true,
+    AutoSprout        = false,
+    AutoQuest         = false,
+    SelectedQuestBear = "Black Bear",
+    BearDrawerOpen    = false,
+    AutoAttach        = true,
+    AutoClaimHive     = true,
+    Minimized         = false,
+    SelectedField     = "Pine Tree Forest",
+    SavedField        = "Pine Tree Forest",
+    DrawerOpen        = false,
+    ForceConvert      = false,
+    Converting        = false,
+    Status            = "Gotowy. Uruchamiam domyślne moduły...",
+    QuestStatus       = "Questy: Wyłączone (wybierz misia z szuflady)",
+    PlanterStatus     = "Plantery: Skanuję...",
+    SproutStatus      = "Sprouty: OFF",
+    ConvertedRuns     = 0,
+    QuestsDone        = 0,
+    QuestsTaken       = 0,
 }
 local RecentlyTouchedTokens = {} -- [BasePart] = os.clock()
 
@@ -100,24 +116,32 @@ local function isValidFieldName(fname)
     return false
 end
 
+local function isValidBearName(bname)
+    for _, b in ipairs(QUEST_BEARS) do
+        if b.name == bname then return true end
+    end
+    return false
+end
+
 local function saveConfig(activeFlag)
     if type(writefile) ~= "function" then return end
     pcall(function()
         local payload = {
-            selectedField    = State.SavedField or State.SelectedField,
-            autoFarm         = State.AutoFarm == true,
-            autoConvert      = State.AutoConvert == true,
-            collectTokens    = State.CollectTokens == true,
-            allTokens        = State.AllTokens == true,
-            autoWealthClock  = State.AutoWealthClock == true,
-            autoQuest        = State.AutoQuest == true,
-            autoCollectQuest = State.AutoCollectQuest == true,
-            autoGetQuest     = State.AutoGetQuest == true,
-            autoAttach       = State.AutoAttach == true,
-            autoClaimHive    = State.AutoClaimHive == true,
-            minimized        = State.Minimized == true,
-            activeSession    = (activeFlag ~= false),
-            ts               = os.time(),
+            selectedField     = State.SavedField or State.SelectedField,
+            autoFarm          = State.AutoFarm == true,
+            autoConvert       = State.AutoConvert == true,
+            collectTokens     = State.CollectTokens == true,
+            allTokens         = State.AllTokens == true,
+            autoWealthClock   = State.AutoWealthClock == true,
+            autoPlanters      = State.AutoPlanters == true,
+            autoSprout        = State.AutoSprout == true,
+            autoQuest         = State.AutoQuest == true,
+            selectedQuestBear = State.SelectedQuestBear,
+            autoAttach        = State.AutoAttach == true,
+            autoClaimHive     = State.AutoClaimHive == true,
+            minimized         = State.Minimized == true,
+            activeSession     = (activeFlag ~= false),
+            ts                = os.time(),
         }
         writefile(CONFIG_FILE, HttpService:JSONEncode(payload))
     end)
@@ -135,10 +159,15 @@ local function loadConfig()
         State.SavedField = dec.selectedField
         State.SelectedField = dec.selectedField
     end
+    if type(dec.selectedQuestBear) == "string" and isValidBearName(dec.selectedQuestBear) then
+        State.SelectedQuestBear = dec.selectedQuestBear
+    end
     if type(dec.autoConvert) == "boolean" then State.AutoConvert = dec.autoConvert end
     if type(dec.collectTokens) == "boolean" then State.CollectTokens = dec.collectTokens end
     if type(dec.allTokens) == "boolean" then State.AllTokens = dec.allTokens end
     if type(dec.autoWealthClock) == "boolean" then State.AutoWealthClock = dec.autoWealthClock end
+    if type(dec.autoPlanters) == "boolean" then State.AutoPlanters = dec.autoPlanters end
+    if type(dec.autoSprout) == "boolean" then State.AutoSprout = dec.autoSprout end
     if type(dec.autoAttach) == "boolean" then State.AutoAttach = dec.autoAttach end
     if type(dec.autoClaimHive) == "boolean" then State.AutoClaimHive = dec.autoClaimHive end
     if type(dec.minimized) == "boolean" then State.Minimized = dec.minimized end
@@ -147,31 +176,34 @@ local function loadConfig()
     if dec.activeSession == true and fresh then
         if type(dec.autoFarm) == "boolean" then State.AutoFarm = dec.autoFarm end
         if type(dec.autoQuest) == "boolean" then State.AutoQuest = dec.autoQuest end
-        if type(dec.autoCollectQuest) == "boolean" then State.AutoCollectQuest = dec.autoCollectQuest end
-        if type(dec.autoGetQuest) == "boolean" then State.AutoGetQuest = dec.autoGetQuest end
-        if State.AutoFarm or State.AutoQuest or State.AutoCollectQuest or State.AutoGetQuest then
+        if State.AutoFarm or State.AutoQuest then
             State.Status = "🔄 Auto-Attach: wznowiono (" .. State.SelectedField .. ")"
             if State.AutoQuest then
-                State.QuestStatus = "📜 Wznowiono Auto Quest po rejoinie..."
+                State.QuestStatus = "📜 Wznowiono Auto Quest (" .. State.SelectedQuestBear .. ")..."
             end
         end
     end
-    State.AutoFarm = true
-    State.SelectedField = "Pepper Patch"
-    State.SavedField = "Pepper Patch"
 end
 
 loadConfig()
+State.AutoSprout = true
 saveConfig(true)
 
 local ClaimingHiveNow = false
+local BusyWithQuestAction = false
+local BusyWithPlanter = false
+local BusyWithSprout = false
+local SproutState = { model = nil, field = nil, lootUntil = 0 }
+local GuiBusy = false
+local PlanterInterruptAt = 0
+local setCollectorActive = function() end
 
 local function isFarmingActive()
-    return State.AutoFarm or State.AutoQuest
+    return State.AutoFarm or State.AutoQuest or BusyWithSprout
 end
 
 local function isAnyLoopActive()
-    return State.AutoFarm or State.ForceConvert or State.AutoQuest or State.AutoCollectQuest or State.AutoGetQuest or State.AutoWealthClock or ClaimingHiveNow
+    return State.AutoFarm or State.ForceConvert or State.AutoQuest or State.AutoWealthClock or State.AutoPlanters or State.AutoSprout or BusyWithPlanter or BusyWithSprout or ClaimingHiveNow
 end
 
 -- ============================================================================
@@ -444,7 +476,99 @@ local function isInsideField(pos, fieldPos, fieldSize, margin)
         and math.abs(pos.Y - fieldPos.Y) <= 20
 end
 
-local function findNearestFieldToken(fieldPos, fieldSize, myPos)
+local function isMonsterTargetOursOrShared(m)
+    local hum = m:FindFirstChildOfClass("Humanoid")
+    if hum and hum.Health <= 0 then return false end
+    local fin = m:FindFirstChild("Finished")
+    if fin and fin:IsA("BoolValue") and fin.Value == true then return false end
+    local hnt = m:FindFirstChild("Hunter")
+    if hnt and tonumber(hnt.Value) == LP.UserId then return true end
+    local tgt = m:FindFirstChild("Target")
+    if tgt and tgt.Value ~= nil and tostring(tgt.Value) ~= "" then
+        return tostring(tgt.Value) == LP.Name
+    end
+    return true
+end
+
+local function getActiveDangerZones(ignoreMobName)
+    local zones = {}
+    local monsters = workspace:FindFirstChild("Monsters")
+    if not monsters then return zones end
+    local lowIgnore = ignoreMobName and ignoreMobName:lower() or nil
+    for _, m in ipairs(monsters:GetChildren()) do
+        if m:IsA("Model") then
+            local mt = m:FindFirstChild("MonsterType")
+            local mType = mt and tostring(mt.Value) or m.Name
+            local skip = lowIgnore and (mType:lower() == lowIgnore or m.Name:lower():find(lowIgnore, 1, true))
+            if not skip and isMonsterTargetOursOrShared(m) then
+                local addedPart = false
+                for _, ch in ipairs(m:GetChildren()) do
+                    if ch:IsA("BasePart") then
+                        local r = math.max(ch.Size.X, ch.Size.Z) * 0.5 + 11.5
+                        table.insert(zones, { pos = ch.Position, r = r })
+                        addedPart = true
+                    end
+                end
+                if not addedPart then
+                    local okB, cf, sz = pcall(function() return m:GetBoundingBox() end)
+                    if okB and cf then
+                        table.insert(zones, { pos = cf.Position, r = math.max(sz.X, sz.Z) * 0.5 + 11.5 })
+                    end
+                end
+            end
+        end
+    end
+    return zones
+end
+
+local function isPosNearDanger(pos, dangerZones)
+    if not dangerZones or #dangerZones == 0 then return false end
+    for _, z in ipairs(dangerZones) do
+        if math.abs(pos.Y - z.pos.Y) <= 30 then
+            local dx = pos.X - z.pos.X
+            local dz = pos.Z - z.pos.Z
+            if (dx * dx + dz * dz) < (z.r * z.r) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function pushPosSafeFromDanger(pos, fieldPos, fieldSize, dangerZones)
+    if not dangerZones or #dangerZones == 0 then return pos end
+    local px, py, pz = pos.X, pos.Y, pos.Z
+    for _ = 1, 2 do
+        for _, z in ipairs(dangerZones) do
+            if math.abs(py - z.pos.Y) <= 30 then
+                local dx = px - z.pos.X
+                local dz = pz - z.pos.Z
+                local d2 = dx * dx + dz * dz
+                if d2 < (z.r * z.r) then
+                    local d = math.sqrt(d2)
+                    local nx, nz = 1, 0
+                    if d > 0.1 then
+                        nx, nz = dx / d, dz / d
+                    elseif fieldPos then
+                        local fx = fieldPos.X - z.pos.X
+                        local fz = fieldPos.Z - z.pos.Z
+                        local fd = math.sqrt(fx * fx + fz * fz)
+                        if fd > 0.1 then nx, nz = fx / fd, fz / fd end
+                    end
+                    px = z.pos.X + nx * (z.r + 1.5)
+                    pz = z.pos.Z + nz * (z.r + 1.5)
+                end
+            end
+        end
+    end
+    if fieldPos and fieldSize then
+        px = math.clamp(px, fieldPos.X - fieldSize.X * 0.46, fieldPos.X + fieldSize.X * 0.46)
+        pz = math.clamp(pz, fieldPos.Z - fieldSize.Z * 0.46, fieldPos.Z + fieldSize.Z * 0.46)
+    end
+    return Vector3.new(px, py, pz)
+end
+
+local function findNearestFieldToken(fieldPos, fieldSize, myPos, dangerZones)
     local coll = workspace:FindFirstChild("Collectibles")
     if not coll then return nil, nil end
 
@@ -455,6 +579,7 @@ local function findNearestFieldToken(fieldPos, fieldSize, myPos)
         end
     end
 
+    local zones = dangerZones or getActiveDangerZones()
     local halfX = fieldSize.X * 0.47
     local halfZ = fieldSize.Z * 0.47
     local bestTok, bestPos, bestDist = nil, nil, 99999
@@ -464,7 +589,8 @@ local function findNearestFieldToken(fieldPos, fieldSize, myPos)
             local tp = tok.Position
             if math.abs(tp.X - fieldPos.X) <= halfX
                 and math.abs(tp.Z - fieldPos.Z) <= halfZ
-                and math.abs(tp.Y - fieldPos.Y) <= 18 then
+                and math.abs(tp.Y - fieldPos.Y) <= 18
+                and not isPosNearDanger(tp, zones) then
                 local dx = tp.X - myPos.X
                 local dz = tp.Z - myPos.Z
                 local d = math.sqrt(dx * dx + dz * dz)
@@ -479,7 +605,7 @@ local function findNearestFieldToken(fieldPos, fieldSize, myPos)
     return bestTok, bestPos
 end
 
--- Blazing-fast smooth glide directly to a token inside the active field (zero artificial pause!)
+-- Blazing-fast smooth glide directly to a token inside the active field (avoiding mobs!)
 local function dashToFieldToken(tok, fieldPos, fieldSize)
     if not (tok and tok.Parent) then return end
     local root, hum = getCharParts()
@@ -488,14 +614,26 @@ local function dashToFieldToken(tok, fieldPos, fieldSize)
     local speed = 215
     local prevT = os.clock()
     local endT = prevT + 1.25
+    local zones = getActiveDangerZones()
+    local lastZoneScan = prevT
 
-    while Active and isFarmingActive() and not State.ForceConvert and os.clock() < endT do
+    while Active and (isFarmingActive() or BusyWithPlanter) and not State.ForceConvert and os.clock() < endT do
         if not tok.Parent or tok.Transparency >= 0.7 then break end
         local tp = tok.Position
         if not isInsideField(tp, fieldPos, fieldSize, 0.49) then break end
 
+        local now = os.clock()
+        if (now - lastZoneScan) >= 0.12 then
+            lastZoneScan = now
+            zones = getActiveDangerZones()
+        end
+        if isPosNearDanger(tp, zones) then
+            RecentlyTouchedTokens[tok] = now
+            break
+        end
+
         local pol, cap = getCoreStats()
-        if State.AutoConvert and cap > 0 and pol >= cap * 0.99 then break end
+        if not BusyWithPlanter and State.AutoConvert and cap > 0 and pol >= cap * 0.99 then break end
 
         root, hum = getCharParts()
         if not (root and hum and hum.Health > 0) then break end
@@ -509,19 +647,18 @@ local function dashToFieldToken(tok, fieldPos, fieldSize)
             break
         end
 
-        local now = os.clock()
         local dt = math.min(now - prevT, 0.05)
         prevT = now
 
         local diff = dest - cur
         local step = speed * dt
         local nextPos = (diff.Magnitude <= step) and dest or (cur + diff.Unit * step)
-        -- Clamp strictly inside field bounds
         nextPos = Vector3.new(
             math.clamp(nextPos.X, fieldPos.X - fieldSize.X * 0.47, fieldPos.X + fieldSize.X * 0.47),
             standY,
             math.clamp(nextPos.Z, fieldPos.Z - fieldSize.Z * 0.47, fieldPos.Z + fieldSize.Z * 0.47)
         )
+        nextPos = pushPosSafeFromDanger(nextPos, fieldPos, fieldSize, zones)
         root.CFrame = CFrame.new(nextPos)
         zeroVel(root)
         RunService.Heartbeat:Wait()
@@ -530,8 +667,8 @@ local function dashToFieldToken(tok, fieldPos, fieldSize)
     RecentlyTouchedTokens[tok] = os.clock()
 end
 
--- Nearest token anywhere around the player (ignores field boundaries)
-local function findNearestAnyToken(myPos, maxDist)
+-- Nearest token anywhere around the player (ignores field boundaries, avoids mobs)
+local function findNearestAnyToken(myPos, maxDist, dangerZones)
     local coll = workspace:FindFirstChild("Collectibles")
     if not coll then return nil, nil end
 
@@ -542,13 +679,14 @@ local function findNearestAnyToken(myPos, maxDist)
         end
     end
 
+    local zones = dangerZones or getActiveDangerZones()
     local limit = maxDist or 150
     local bestTok, bestPos, bestDist = nil, nil, limit
 
     for _, tok in ipairs(coll:GetChildren()) do
         if tok:IsA("BasePart") and tok.Transparency < 0.7 and not RecentlyTouchedTokens[tok] then
             local tp = tok.Position
-            if math.abs(tp.Y - myPos.Y) <= 45 then
+            if math.abs(tp.Y - myPos.Y) <= 45 and not isPosNearDanger(tp, zones) then
                 local dx = tp.X - myPos.X
                 local dz = tp.Z - myPos.Z
                 local d = math.sqrt(dx * dx + dz * dz)
@@ -571,10 +709,22 @@ local function dashToAnyToken(tok)
     local speed = 215
     local prevT = os.clock()
     local endT = prevT + 1.35
+    local zones = getActiveDangerZones()
+    local lastZoneScan = prevT
 
     while Active and (State.AllTokens or isFarmingActive()) and not State.ForceConvert and not BusyWithQuestAction and os.clock() < endT do
         if not tok.Parent or tok.Transparency >= 0.7 then break end
         local tp = tok.Position
+
+        local now = os.clock()
+        if (now - lastZoneScan) >= 0.12 then
+            lastZoneScan = now
+            zones = getActiveDangerZones()
+        end
+        if isPosNearDanger(tp, zones) then
+            RecentlyTouchedTokens[tok] = now
+            break
+        end
 
         local pol, cap = getCoreStats()
         if isFarmingActive() and State.AutoConvert and cap > 0 and pol >= cap * 0.99 then break end
@@ -590,13 +740,13 @@ local function dashToAnyToken(tok)
             break
         end
 
-        local now = os.clock()
         local dt = math.min(now - prevT, 0.05)
         prevT = now
 
         local diff = dest - cur
         local step = speed * dt
         local nextPos = (diff.Magnitude <= step) and dest or (cur + diff.Unit * step)
+        nextPos = pushPosSafeFromDanger(nextPos, nil, nil, zones)
         root.CFrame = CFrame.new(nextPos)
         zeroVel(root)
         RunService.Heartbeat:Wait()
@@ -656,6 +806,9 @@ local function convertAtHive()
     local phaseVal = hive and hive:FindFirstChild("Phase")
 
     while Active and (isFarmingActive() or State.ForceConvert) do
+        if PlanterInterruptAt > 0 and os.clock() >= PlanterInterruptAt then
+            break
+        end
         local pol, cap = getCoreStats()
         if pol <= 0 then
             break
@@ -724,24 +877,105 @@ local function convertAtHive()
 end
 
 -- ============================================================================
--- ADVANCED QUEST ENGINE (DEFINITION CACHE + PROGRESS + EASIEST SCORER + NPCS)
+-- BEAR QUEST ENGINE (7 BEARS, LIVE QUESTBOX, MOB COOLDOWNS & DIALOGUES)
 -- ============================================================================
-local QUEST_NPCS = {
-    { name = "Black Bear",   pools = { "Black Bear 2", "Black Bear" } },
-    { name = "Brown Bear",   pools = { "Brown Bear 2", "Brown Bear" } },
-    { name = "Polar Bear",   pools = { "Polar Bear" } },
-    { name = "Panda Bear",   pools = {} },
-    { name = "Science Bear", pools = {} },
-    { name = "Mother Bear",  pools = {} },
-    { name = "Spirit Bear",  pools = {} },
-    { name = "Onett",        pools = {} },
-    { name = "Dapper Bear",  pools = {} },
-    { name = "Honey Bee",    pools = { "Honey Bee" } },
-    { name = "Bucko Bee",    pools = { "Bucko Bee" } },
-    { name = "Riley Bee",    pools = { "Riley Bee" } },
+local QUEST_TO_BEAR = {
+    -- Black Bear (1..75 + repeatable)
+    ["sunflower start"] = "Black Bear", ["dandelion deed"] = "Black Bear", ["pollen fetcher"] = "Black Bear",
+    ["red request"] = "Black Bear", ["into the blue"] = "Black Bear", ["variety fetcher"] = "Black Bear",
+    ["bamboo boogie"] = "Black Bear", ["red request 2"] = "Black Bear", ["cobweb sweeper"] = "Black Bear",
+    ["leisure loot"] = "Black Bear", ["white pollen wrangler"] = "Black Bear", ["pineapple picking"] = "Black Bear",
+    ["pollen fetcher 2"] = "Black Bear", ["weed wacker"] = "Black Bear", ["red + blue = gold"] = "Black Bear",
+    ["colorless collection"] = "Black Bear", ["spirit of springtime"] = "Black Bear", ["weed wacker 2"] = "Black Bear",
+    ["pollen fetcher 3"] = "Black Bear", ["lucky landscaping"] = "Black Bear", ["azure adventure"] = "Black Bear",
+    ["pink pineapples"] = "Black Bear", ["blue mushrooms"] = "Black Bear", ["cobweb sweeper 2"] = "Black Bear",
+    ["rojo-a-go-go"] = "Black Bear", ["pumpkin plower"] = "Black Bear", ["pollen fetcher 4"] = "Black Bear",
+    ["bouncing around biomes"] = "Black Bear", ["blue pineapples"] = "Black Bear", ["rose request"] = "Black Bear",
+    ["search for the white clover"] = "Black Bear", ["stomping grounds"] = "Black Bear", ["collecting cliffside"] = "Black Bear",
+    ["mountain meandering"] = "Black Bear", ["quest of legends"] = "Black Bear", ["high altitude"] = "Black Bear",
+    ["blissfully blue"] = "Black Bear", ["rogue round-up"] = "Black Bear", ["rouge round-up"] = "Black Bear",
+    ["white as snow"] = "Black Bear", ["solo on the stump"] = "Black Bear", ["colorful craving"] = "Black Bear",
+    ["pumpkins, please!"] = "Black Bear", ["smorgasbord"] = "Black Bear", ["pollen fetcher 5"] = "Black Bear",
+    ["white clover redux"] = "Black Bear", ["strawberry field forever"] = "Black Bear", ["tasting the sky"] = "Black Bear",
+    ["whispy and crispy"] = "Black Bear", ["walk through the woods"] = "Black Bear", ["get red-y"] = "Black Bear",
+    ["one stop on the tip top"] = "Black Bear", ["blue mushrooms 2"] = "Black Bear", ["pretty pumpkins"] = "Black Bear",
+    ["black bear, why?"] = "Black Bear", ["bee a star"] = "Black Bear", ["bamboo boogie 2: bamboo boogaloo"] = "Black Bear",
+    ["rocky red mountain"] = "Black Bear", ["can't without ants"] = "Black Bear", ["the 15 bee zone"] = "Black Bear",
+    ["bubble trouble"] = "Black Bear", ["sweet and sour"] = "Black Bear", ["rare red clover"] = "Black Bear",
+    ["low tier trek"] = "Black Bear", ["low tier treck"] = "Black Bear", ["okey-pokey"] = "Black Bear",
+    ["pollen fetcher 6"] = "Black Bear", ["capsaicin collector"] = "Black Bear", ["mountain mix"] = "Black Bear",
+    ["you blue it"] = "Black Bear", ["variety fetcher 2"] = "Black Bear", ["getting stumped"] = "Black Bear",
+    ["weed wacker 3"] = "Black Bear", ["all-whitey then"] = "Black Bear", ["red delicacy"] = "Black Bear",
+    ["boss battles"] = "Black Bear", ["myth in the making"] = "Black Bear",
+    -- Mother Bear (1..14)
+    ["treat tutorial"] = "Mother Bear", ["bonding with bees"] = "Mother Bear", ["search for a sunflower seed"] = "Mother Bear",
+    ["the gist of jellies"] = "Mother Bear", ["search for strawberries"] = "Mother Bear", ["binging on blueberries"] = "Mother Bear",
+    ["royal jelly jamboree"] = "Mother Bear", ["search for sunflower seeds"] = "Mother Bear", ["picking out pineapples"] = "Mother Bear",
+    ["seven to seven"] = "Mother Bear", ["mother bear's midterm"] = "Mother Bear", ["eight to eight"] = "Mother Bear",
+    ["sights on the stars"] = "Mother Bear", ["the family final"] = "Mother Bear",
+    -- Panda Bear (1..28)
+    ["lesson on ladybugs"] = "Panda Bear", ["rhino rumble"] = "Panda Bear", ["beetle battle"] = "Panda Bear",
+    ["spider slayer"] = "Panda Bear", ["ladybug bonker"] = "Panda Bear", ["spider slayer 2"] = "Panda Bear",
+    ["rhino wrecking"] = "Panda Bear", ["final showdown"] = "Panda Bear", ["werewolf hunter"] = "Panda Bear",
+    ["skirmish with scorpions"] = "Panda Bear", ["mantis massacre"] = "Panda Bear", ["the real final showdown"] = "Panda Bear",
+    ["ant arrival"] = "Panda Bear", ["winged wack attack"] = "Panda Bear", ["fire fighter"] = "Panda Bear",
+    ["army ant assault"] = "Panda Bear", ["colossal combat"] = "Panda Bear", ["eager exterminator"] = "Panda Bear",
+    ["leaper lickin'"] = "Panda Bear", ["colossal combat 2"] = "Panda Bear", ["outrageous onslaught"] = "Panda Bear",
+    ["royal rumble"] = "Panda Bear", ["ultimate ant annihilation 1"] = "Panda Bear", ["ultimate ant annihilation 2"] = "Panda Bear",
+    ["ultimate ant annihilation 3"] = "Panda Bear", ["ultimate ant annihilation 4"] = "Panda Bear",
+    ["ultimate ant annihilation 5"] = "Panda Bear", ["ready for the red drive?"] = "Panda Bear",
+    -- Science Bear (1..31)
+    ["preliminary research"] = "Science Bear", ["biology study"] = "Science Bear", ["proving the hypothesis"] = "Science Bear",
+    ["bear botany"] = "Science Bear", ["kingdom collection"] = "Science Bear", ["defensive adaptions"] = "Science Bear",
+    ["defensive adaptations"] = "Science Bear", ["benefits of technology"] = "Science Bear", ["spider study"] = "Science Bear",
+    ["roses and weeds"] = "Science Bear", ["blue review"] = "Science Bear", ["ongoing progress"] = "Science Bear",
+    ["red / blue duality"] = "Science Bear", ["costs of computation"] = "Science Bear", ["pollination practice"] = "Science Bear",
+    ["optimizing abilities"] = "Science Bear", ["ready for infrared"] = "Science Bear", ["breaking down badges"] = "Science Bear",
+    ["subsidized agriculture"] = "Science Bear", ["meticulously crafted"] = "Science Bear", ["smart, not hard"] = "Science Bear",
+    ["limits of language"] = "Science Bear", ["patterns and probability"] = "Science Bear", ["chemical analysis"] = "Science Bear",
+    ["mark mechanics"] = "Science Bear", ["meditating on phenomenon"] = "Science Bear", ["beesperanto"] = "Science Bear",
+    ["hive minded bias"] = "Science Bear", ["mushroom measurement monotony"] = "Science Bear",
+    ["the power of information"] = "Science Bear", ["testing teamwork"] = "Science Bear", ["epistemological endeavor"] = "Science Bear",
+    -- Dapper Bear (1..17)
+    ["planter practice"] = "Dapper Bear", ["liquid motivation"] = "Dapper Bear", ["a good infection"] = "Dapper Bear",
+    ["all about appearances"] = "Dapper Bear", ["means of mutation"] = "Dapper Bear", ["creative comforts"] = "Dapper Bear",
+    ["keeping it chromatic"] = "Dapper Bear", ["wandering ambition"] = "Dapper Bear", ["unintended intimidation"] = "Dapper Bear",
+    ["the long haul"] = "Dapper Bear", ["the trick to tickets"] = "Dapper Bear", ["invigorating view"] = "Dapper Bear",
+    ["ongoing maintenance"] = "Dapper Bear", ["solitarily steadfast"] = "Dapper Bear", ["more than myth"] = "Dapper Bear",
+    ["sticker style"] = "Dapper Bear", ["barter for the blue drive"] = "Dapper Bear",
+    -- Polar Bear (1..20)
+    ["spooky stew"] = "Polar Bear", ["scorpion salad"] = "Polar Bear", ["strawberry skewers"] = "Polar Bear",
+    ["trail mix"] = "Polar Bear", ["pumpkin pie"] = "Polar Bear", ["beetle brew"] = "Polar Bear",
+    ["aromatic pie"] = "Polar Bear", ["spiced kebab"] = "Polar Bear", ["candied beetles"] = "Polar Bear",
+    ["mantis meatballs"] = "Polar Bear", ["spider pot-pie"] = "Polar Bear", ["exotic salad"] = "Polar Bear",
+    ["high protein bug bar"] = "Polar Bear", ["teriyaki jerky"] = "Polar Bear", ["thick smoothie"] = "Polar Bear",
+    ["ladybug poppers"] = "Polar Bear", ["extreme stir-fry"] = "Polar Bear", ["prickly pears"] = "Polar Bear",
+    ["mashed blooms"] = "Polar Bear", ["petal tabbouleh"] = "Polar Bear",
+    -- Spirit Bear (1..30)
+    ["spirit's starter"] = "Spirit Bear", ["the first offering"] = "Spirit Bear", ["rules of the road"] = "Spirit Bear",
+    ["qr quest"] = "Spirit Bear", ["pleasant pastimes"] = "Spirit Bear", ["nature's lessons"] = "Spirit Bear",
+    ["the gifts of life"] = "Spirit Bear", ["out-questing questions"] = "Spirit Bear", ["forcefully friendly"] = "Spirit Bear",
+    ["sway away"] = "Spirit Bear", ["memories of memories"] = "Spirit Bear", ["beans becoming"] = "Spirit Bear",
+    ["do you bee-lieve in magic?"] = "Spirit Bear", ["the ways of the winds"] = "Spirit Bear",
+    ["the wind and its ways"] = "Spirit Bear", ["beauty duty"] = "Spirit Bear", ["witness grandeur"] = "Spirit Bear",
+    ["beeternity"] = "Spirit Bear", ["a breath of blue"] = "Spirit Bear", ["glory of goo"] = "Spirit Bear",
+    ["tickle the wind"] = "Spirit Bear", ["rhubarb that could have been"] = "Spirit Bear",
+    ["dreams of being a bee"] = "Spirit Bear", ["the sky over the stump"] = "Spirit Bear",
+    ["space oblivion"] = "Spirit Bear", ["pollenpalooza"] = "Spirit Bear", ["dancing with stick bug"] = "Spirit Bear",
+    ["bear without despair"] = "Spirit Bear", ["spirit spree"] = "Spirit Bear", ["echoing call"] = "Spirit Bear",
+    ["spring out of the mountain"] = "Spirit Bear",
 }
 
-local UNSAFE_OR_BOSS_MOBS = {
+local MOB_INFO = {
+    ["Ladybug"]      = { fields = { "Mushroom Field", "Clover Field", "Strawberry Field" }, cd = 300, radius = 13 },
+    ["Rhino Beetle"] = { fields = { "Blue Flower Field", "Clover Field", "Bamboo Field", "Pineapple Patch" }, cd = 300, radius = 13 },
+    ["Scorpion"]     = { fields = { "Rose Field" }, cd = 1200, radius = 14 },
+    ["Mantis"]       = { fields = { "Pineapple Patch", "Pine Tree Forest" }, cd = 1200, radius = 14 },
+    ["Spider"]       = { fields = { "Spider Field" }, cd = 1800, radius = 16 },
+    ["Werewolf"]     = { fields = { "Pumpkin Patch", "Cactus Field", "Pine Tree Forest" }, cd = 3600, radius = 17 },
+}
+
+local BOSS_OR_SPECIAL_MOBS = {
     ["Coconut Crab"] = true, ["Stump Snail"] = true, ["Tunnel Bear"] = true,
     ["King Beetle"] = true, ["Commando Chick"] = true, ["Vicious Bee"] = true,
     ["Gifted Vicious Bee"] = true, ["Windy Bee"] = true, ["Wild Windy Bee"] = true,
@@ -749,250 +983,11 @@ local UNSAFE_OR_BOSS_MOBS = {
     ["Army Ant"] = true, ["Flying Ant"] = true, ["Cave Monster"] = true, ["Stick Bug"] = true,
 }
 
-local QuestDefs = {}       -- [questName] = { name=..., npc=..., pool=..., tasks={...} }
-local ParsedModules = {}   -- [Instance] = true
-local SpawnerCooldowns = {} -- [spawnerName] = os.clock() until ready
-local NpcVisitCooldown = {} -- [npcName] = os.clock() until next visit allowed
-local BusyWithQuestAction = false
-local ActiveQuestTarget = nil -- { questName, npc, pool, task, pct, estSec }
-local QuestBoxSnapTime = 0
-local CachedBoxQuests = nil
-local LastTotalsSnapshot = nil
-
-local function safeDecompile(inst)
-    if not (inst and type(decompile) == "function") then return nil end
-    local ok, src = pcall(decompile, inst)
-    return (ok and type(src) == "string" and #src > 0) and src or nil
-end
-
-local function extractBalancedBraces(str, openPos)
-    if not openPos or str:sub(openPos, openPos) ~= "{" then return nil, openPos end
-    local depth = 0
-    local inStr = nil
-    local i = openPos
-    local n = #str
-    while i <= n do
-        local c = str:sub(i, i)
-        if inStr then
-            if c == "\\" then
-                i = i + 1
-            elseif c == inStr then
-                inStr = nil
-            end
-        else
-            if c == '"' or c == "'" then
-                inStr = c
-            elseif c == "{" then
-                depth = depth + 1
-            elseif c == "}" then
-                depth = depth - 1
-                if depth == 0 then
-                    return str:sub(openPos, i), i
-                end
-            end
-        end
-        i = i + 1
-    end
-    return nil, n
-end
-
-local function parseTaskTableBlock(tStr)
-    local t = {
-        Type        = tStr:match('Type%s*=%s*"([^"]+)"'),
-        Zone        = tStr:match('Zone%s*=%s*"([^"]+)"'),
-        Color       = tStr:match('Color%s*=%s*"([^"]+)"'),
-        MonsterType = tStr:match('MonsterType%s*=%s*"([^"]+)"'),
-        Tag         = tStr:match('Tag%s*=%s*"([^"]+)"'),
-        Token       = tStr:match('Token%s*=%s*"([^"]+)"'),
-        Item        = tStr:match('Item%s*=%s*"([^"]+)"'),
-        Challenge   = tStr:match('Challenge%s*=%s*"([^"]+)"'),
-        Level       = tonumber(tStr:match('Level%s*=%s*(%d+)')),
-        Amount      = tonumber(tStr:match('Amount%s*=%s*([%d%.eE%+%-]+)')),
-        Base        = tonumber(tStr:match('Base%s*=%s*([%d%.eE%+%-]+)')),
-        Inc         = tonumber(tStr:match('Inc%s*=%s*([%d%.eE%+%-]+)')),
-        Max         = tonumber(tStr:match('Max%s*=%s*([%d%.eE%+%-]+)')),
-        MaxAt       = tonumber(tStr:match('MaxAt%s*=%s*([%d%.eE%+%-]+)')),
-        Resolution  = tonumber(tStr:match('Resolution%s*=%s*([%d%.eE%+%-]+)')),
-    }
-    local mTypesBlock = tStr:match('MonsterTypes%s*=%s*(%b{})')
-    if mTypesBlock then
-        t.MonsterTypes = {}
-        for m in mTypesBlock:gmatch('"([^"]+)"') do
-            table.insert(t.MonsterTypes, m)
-        end
-    end
-    return t
-end
-
-local function inferFieldFromQuestName(qName)
-    local low = tostring(qName or ""):lower()
-    if low:find("sunflower") then return "Sunflower Field"
-    elseif low:find("dandelion") then return "Dandelion Field"
-    elseif low:find("mushroom") then return "Mushroom Field"
-    elseif low:find("blue flower") or low:find(":bfb") then return "Blue Flower Field"
-    elseif low:find("clover") or low:find("clove") then return "Clover Field"
-    elseif low:find("spider") then return "Spider Field"
-    elseif low:find("strawberry") then return "Strawberry Field"
-    elseif low:find("bamboo") then return "Bamboo Field"
-    elseif low:find("pineapple") then return "Pineapple Patch"
-    elseif low:find("stump") then return "Stump Field"
-    elseif low:find("cactus") or low:find("cact") then return "Cactus Field"
-    elseif low:find("pumpkin") then return "Pumpkin Patch"
-    elseif low:find("pine tree") then return "Pine Tree Forest"
-    elseif low:find("rose") then return "Rose Field"
-    elseif low:find("mountain") or low:find("mount") then return "Mountain Top Field"
-    elseif low:find("coconut") or low:find("coco") then return "Coconut Field"
-    elseif low:find("pepper") then return "Pepper Patch"
-    end
-    return nil
-end
-
-local function inferNpcFromQuest(qName, srcHint)
-    local low = tostring(qName or ""):lower()
-    if low:find("black bear") or low:find("blkb:") then return "Black Bear"
-    elseif low:find("brown bear") then return "Brown Bear"
-    elseif low:find("polar bear") then return "Polar Bear"
-    elseif low:find("honey bee") then return "Honey Bee"
-    elseif low:find("bucko") then return "Bucko Bee"
-    elseif low:find("riley") then return "Riley Bee"
-    elseif low:find("panda") then return "Panda Bear"
-    elseif low:find("science") then return "Science Bear"
-    elseif low:find("mother") then return "Mother Bear"
-    elseif low:find("spirit") then return "Spirit Bear"
-    elseif low:find("dapper") then return "Dapper Bear"
-    elseif low:find("onett") then return "Onett"
-    end
-    if srcHint then
-        local h = srcHint:lower()
-        for _, info in ipairs(QUEST_NPCS) do
-            local compact = info.name:gsub(" ", ""):lower()
-            if h:find(compact) then return info.name end
-        end
-    end
-    return nil
-end
-
-local function parseQuestFromSource(qName, src, defaultNpc, defaultPool)
-    if not src then return nil end
-    local needle = 'Name = "' .. qName .. '"'
-    local idx = src:find(needle, 1, true)
-    if not idx then return nil end
-
-    local winStart = math.max(1, idx - 80)
-    local winEnd = math.min(#src, idx + 2400)
-    local block = src:sub(winStart, winEnd)
-
-    local npc = block:match('NPC%s*=%s*"([^"]+)"') or defaultNpc or inferNpcFromQuest(qName)
-    local pool = block:match('Pool%s*=%s*"([^"]+)"') or defaultPool
-    local hidden = block:match('Hidden%s*=%s*true') ~= nil
-    local hasExp = block:match('Expiration%s*=') ~= nil
-    local tasks = {}
-
-    local tPos = block:find("Tasks%s*=%s*{")
-    if tPos then
-        local bracePos = block:find("{", tPos)
-        local tasksStr = bracePos and extractBalancedBraces(block, bracePos)
-        if tasksStr then
-            local cur = 2
-            local len = #tasksStr
-            while cur < len do
-                local nextOpen = tasksStr:find("{", cur, true)
-                if not nextOpen then break end
-                local subBlock, closePos = extractBalancedBraces(tasksStr, nextOpen)
-                if not subBlock then break end
-                local parsed = parseTaskTableBlock(subBlock)
-                if parsed.Type then
-                    table.insert(tasks, parsed)
-                end
-                cur = closePos + 1
-            end
-        end
-    end
-
-    -- Fallback for dynamic function-based quests (e.g. Brown Bear 2)
-    if #tasks == 0 then
-        local zone = inferFieldFromQuestName(qName)
-        if zone then
-            table.insert(tasks, { Type = "Collect Pollen", Zone = zone, Amount = nil, IsFallback = true })
-        end
-    end
-
-    return { name = qName, npc = npc, pool = pool, tasks = tasks, hidden = hidden, hasExp = hasExp }
-end
-
-local function ensureQuestDefsForActive(activeList)
-    if not activeList then return end
-    local missing = {}
-    for _, q in ipairs(activeList) do
-        if q.Name and not QuestDefs[q.Name] then
-            missing[q.Name] = true
-        end
-    end
-    if not next(missing) then return end
-
-    local function scanContainer(container, isRepeatPool)
-        if not container then return end
-        for _, m in ipairs(container:GetChildren()) do
-            if m:IsA("ModuleScript") and not ParsedModules[m] then
-                local stillNeed = false
-                for _ in pairs(missing) do stillNeed = true; break end
-                if not stillNeed then break end
-
-                local src = safeDecompile(m)
-                ParsedModules[m] = true
-                if src then
-                    local defNpc = inferNpcFromQuest("", m.Name)
-                    local defPool = isRepeatPool and m.Name or nil
-                    for qn in pairs(missing) do
-                        local def = parseQuestFromSource(qn, src, defNpc, defPool)
-                        if def then
-                            QuestDefs[qn] = def
-                            missing[qn] = nil
-                        end
-                    end
-                end
-            end
-        end
-    end
-
-    -- 1. RepeatQuests (Black Bear, Brown Bear 2, Polar Bear, Honey Bee, Bucko/Riley)
-    scanContainer(ReplicatedStorage:FindFirstChild("RepeatQuests"), true)
-    -- 2. NPCs.*Init (Science Bear, Mother Bear, Panda Bear, Spirit Bear, Onett, Dapper Bear, etc.)
-    scanContainer(ReplicatedStorage:FindFirstChild("NPCs"), false)
-    -- 3. Quests.Quests (Single quests) & other Quests submodules
-    local qRoot = ReplicatedStorage:FindFirstChild("Quests")
-    if qRoot and next(missing) then
-        local qSub = qRoot:FindFirstChild("Quests")
-        if qSub then
-            for qn in pairs(missing) do
-                local m = qSub:FindFirstChild(qn)
-                if m then
-                    local src = safeDecompile(m)
-                    local def = parseQuestFromSource(qn, src, inferNpcFromQuest(qn), nil)
-                    if def then
-                        QuestDefs[qn] = def
-                        missing[qn] = nil
-                    end
-                end
-            end
-        end
-    end
-
-    -- Fallback heuristic for any unparsed quest (e.g. dynamic Brown Bear 2 pool)
-    for qn in pairs(missing) do
-        local zone = inferFieldFromQuestName(qn)
-        local npc = inferNpcFromQuest(qn)
-        local pool = nil
-        if npc == "Brown Bear" then pool = "Brown Bear 2"
-        elseif npc == "Black Bear" then pool = qn:find("BlkB:") and "Black Bear 2" or "Black Bear"
-        elseif npc == "Polar Bear" or npc == "Honey Bee" or npc == "Bucko Bee" or npc == "Riley Bee" then pool = npc end
-        local tasks = {}
-        if zone then
-            table.insert(tasks, { Type = "Collect Pollen", Zone = zone, Amount = nil, IsFallback = true })
-        end
-        QuestDefs[qn] = { name = qn, npc = npc, pool = pool, tasks = tasks }
-    end
-end
+local SpawnerCooldowns = {} -- [Instance or key] = os.clock() readyAt
+local NpcWaitUntil = {}     -- [bearName] = os.clock() until next check
+local GooStuckUntil = {}    -- [sig] = os.clock()
+local ActiveSubTask = nil   -- { bear, questName, sig, task, cur, goal, remaining, pct, gooCheckAt, gooStartCur }
+local MainGuiRef = nil
 
 local CachedStats = nil
 local LastStatsFetchAt = 0
@@ -1011,129 +1006,36 @@ local function fetchPlayerStatsSafe(force)
     return CachedStats
 end
 
-local function computeDynamicPoolAmount(task, poolName, stats)
-    if task.Amount then return task.Amount end
-    local counts = stats and stats.Totals and stats.Totals.QuestPoolCounts
-    local numComp = (counts and poolName and counts[poolName]) or 0
-    if task.Base and task.Inc then
-        if task.Max then
-            local v1 = task.MaxAt or 1000
-            local v2 = task.Base + numComp * task.Inc
-            local v3 = numComp / v1
-            local v4 = (v3 < 1) and (v3 ^ 4) or (v3 ^ 2)
-            local v5 = v2 + (task.Max - v2) * v4
-            local v9 = 10 ^ math.max(1, math.floor(math.log10(math.max(1, v5))) - 1)
-            return math.floor(v5 / v9 + 0.5) * v9
-        else
-            local v2 = task.Base + task.Inc * numComp
-            if task.Resolution then
-                v2 = math.floor(v2 / task.Resolution) * task.Resolution
-            end
-            return math.floor(v2 + 0.5)
-        end
-    end
-    return nil
-end
-
-local function getCurrentTaskStat(task, stats)
-    local totals = stats and stats.Totals
-    if not totals then return 0 end
-    local tt = task.Type
-
-    if tt == "Collect Pollen" then
-        local p = totals.Pollen
-        if not p then return 0 end
-        if task.Zone and task.Color then
-            return (p.ZoneColors and p.ZoneColors[task.Zone] and p.ZoneColors[task.Zone][task.Color]) or 0
-        elseif task.Zone then
-            return (p.Zones and p.Zones[task.Zone]) or 0
-        elseif task.Color then
-            return (p.Colors and p.Colors[task.Color]) or 0
-        else
-            return p.All or 0
-        end
-    elseif tt == "Collect Goo" then
-        local g = totals.Goo
-        if not g then return 0 end
-        if task.Zone then return (g.Zones and g.Zones[task.Zone]) or 0
-        elseif task.Color then return (g.Colors and g.Colors[task.Color]) or 0
-        else return g.All or 0 end
-    elseif tt == "Defeat Monsters" then
-        local kills = totals.Kills
-        if not kills then return 0 end
-        if task.MonsterTypes then
-            local sum = 0
-            for _, m in ipairs(task.MonsterTypes) do sum = sum + (kills[m] or 0) end
-            return sum
-        elseif task.MonsterType then
-            return kills[task.MonsterType] or 0
-        end
-        return 0
-    elseif tt == "Collect Tokens" then
-        local coll = totals.Collectibles
-        if not coll then return 0 end
-        local key = task.Token or task.Tag or "All"
-        return coll[key] or 0
-    elseif tt == "Convert Pollen" then
-        return (totals.Pollen and totals.Pollen.Converted) or 0
-    elseif tt == "Make Honey" then
-        return totals.Honey or 0
-    elseif tt == "Pop Bubbles" then
-        return (totals.Happenings and totals.Happenings.PoppedBubbles) or 0
-    elseif tt == "Spawn Flames" then
-        return totals.FlamesSpawned or 0
-    elseif tt == "Use Items" then
-        return (totals.EggUses and task.Item and totals.EggUses[task.Item]) or 0
-    elseif tt == "Have Bees" then
-        local hc = stats.Honeycomb
+local function getUnlockedBeeCount(stats)
+    if not stats then return 35 end
+    local uc = tonumber(stats.UnlockedCells)
+    if uc and uc > 0 then return uc end
+    local hc = stats.Honeycomb
+    if type(hc) == "table" then
         local cnt = 0
-        if type(hc) == "table" then
-            local needLvl = task.Level or 1
-            for _, col in pairs(hc) do
-                if type(col) == "table" then
-                    if col.Type and (tonumber(col.Lvl) or 1) >= needLvl then
-                        cnt = cnt + 1
-                    else
-                        for _, cell in pairs(col) do
-                            if type(cell) == "table" and cell.Type and (tonumber(cell.Lvl) or 1) >= needLvl then
-                                cnt = cnt + 1
-                            end
-                        end
+        for _, col in pairs(hc) do
+            if type(col) == "table" then
+                if col.Type then
+                    cnt = cnt + 1
+                else
+                    for _, cell in pairs(col) do
+                        if type(cell) == "table" and cell.Type then cnt = cnt + 1 end
                     end
                 end
             end
         end
-        return cnt
+        if cnt > 0 then return cnt end
+    end
+    return 35
+end
+
+local function getFieldUnlockRequirement(zoneName)
+    for _, f in ipairs(FIELDS) do
+        if f.name == zoneName then
+            return tonumber(f.tag:match("(%d+)")) or 0
+        end
     end
     return 0
-end
-
-local function isMonsterSpawnerReady(spawner)
-    if not spawner then return false end
-    if SpawnerCooldowns[spawner.Name] and os.clock() < SpawnerCooldowns[spawner.Name] then
-        return false
-    end
-    for _, d in ipairs(spawner:GetDescendants()) do
-        if d:IsA("TextLabel") and d.Visible and #d.Text > 0 then
-            if d.Text:match("%d+:%d+") or d.Text:lower():find("respawn") then
-                return false
-            end
-        end
-    end
-    return true
-end
-
-local function findMonsterSpawners(mobName)
-    local ms = workspace:FindFirstChild("MonsterSpawners")
-    if not ms or not mobName then return {} end
-    local out = {}
-    for _, sp in ipairs(ms:GetChildren()) do
-        local mt = sp:FindFirstChild("MonsterType")
-        if mt and tostring(mt.Value) == mobName then
-            table.insert(out, sp)
-        end
-    end
-    return out
 end
 
 local function getFieldForColor(color, unlockedCells)
@@ -1152,63 +1054,24 @@ local function getFieldForColor(color, unlockedCells)
         elseif cells >= 5 then return "Spider Field"
         else return "Dandelion Field" end
     end
+    -- Any pollen: user prefers Pepper Patch when 35 bees unlocked
     if cells >= 35 then return "Pepper Patch" end
+    if cells >= 25 then return "Mountain Top Field" end
+    if cells >= 15 then return "Pine Tree Forest" end
     if cells >= 10 then return "Pineapple Patch" end
+    if cells >= 5 then return "Strawberry Field" end
     return "Clover Field"
 end
 
-local function getFieldUnlockRequirement(zoneName)
-    for _, f in ipairs(FIELDS) do
-        if f.name == zoneName then
-            return tonumber(f.tag:match("(%d+)")) or 0
-        end
-    end
-    return 0
-end
-
-local function estimateTaskSeconds(task, remaining, stats)
-    if remaining <= 0 then return 0 end
-    local unlocked = tonumber(stats and stats.UnlockedCells) or 35
-    local tt = task.Type
-
-    if tt == "Collect Pollen" then
-        if task.Zone and getFieldUnlockRequirement(task.Zone) > unlocked then
-            return 1e9
-        end
-        local rate = 32000 -- conservative ~32k pollen/sec for mid-game 35-bee setup
-        if task.Color == "White" then rate = 42000
-        elseif task.Color == "Red" then rate = 38000
-        elseif task.Color == "Blue" then rate = 24000 end
-        return remaining / rate
-    elseif tt == "Defeat Monsters" then
-        local mob = task.MonsterType or (task.MonsterTypes and task.MonsterTypes[1]) or ""
-        if UNSAFE_OR_BOSS_MOBS[mob] then
-            return 1e9
-        end
-        local spawners = findMonsterSpawners(mob)
-        if #spawners == 0 then return 1e9 end
-        local readyCount = 0
-        for _, sp in ipairs(spawners) do
-            if isMonsterSpawnerReady(sp) then readyCount = readyCount + 1 end
-        end
-        if readyCount == 0 then
-            return 1e8 -- wait for respawns only if nothing else faster exists
-        end
-        return remaining * 7 -- ~7s per field bug kill!
-    elseif tt == "Collect Tokens" then
-        local tok = tostring(task.Token or task.Tag or "")
-        if tok == "Sparkles" or tok == "Bean Bug" or tok == "Festive Gift" or tok == "Aphid" then
-            return 1e9
-        end
-        return remaining * 1.4
-    elseif tt == "Convert Pollen" or tt == "Make Honey" then
-        return remaining / 32000
-    elseif tt == "Pop Bubbles" or tt == "Spawn Flames" then
-        return remaining * 1.6
-    elseif tt == "Collect Goo" then
-        return remaining / 600
-    end
-    return 1e9 -- un-automatable tasks (Craft, Use Items, Have Bees, Ant Score, RBC, etc.)
+local function getFieldForTokenTask(tokenName, unlockedCells)
+    local low = tostring(tokenName or ""):lower()
+    if low:find("strawberry") and unlockedCells >= 5 then return "Strawberry Field" end
+    if low:find("sunflower") then return "Sunflower Field" end
+    if low:find("pineapple") and unlockedCells >= 10 then return "Pineapple Patch" end
+    if low:find("blueberry") then return getFieldForColor("Blue", unlockedCells) end
+    if low:find("red") then return getFieldForColor("Red", unlockedCells) end
+    if low:find("blue") then return getFieldForColor("Blue", unlockedCells) end
+    return getFieldForColor(nil, unlockedCells)
 end
 
 local function getClosestFieldToPos(pos)
@@ -1247,8 +1110,45 @@ end
 
 local function parseNumWithCommas(str)
     if not str then return nil end
-    local clean = tostring(str):gsub(",", "")
-    return tonumber(clean)
+    return tonumber((tostring(str):gsub(",", "")))
+end
+
+local function identifyQuestBear(title, talkNpcHint)
+    local raw = tostring(title or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    local low = raw:lower()
+
+    -- 1. Prefix-based quests (e.g. "Black Bear: Blue Flower Bliss", "Polar Bear: Spooky Stew") are repeatable/side quests
+    if low:find("^black bear:") or low:find("^blkb:") then return "Black Bear", false
+    elseif low:find("^polar bear:") then return "Polar Bear", false
+    elseif low:find("^mother bear:") then return "Mother Bear", false
+    elseif low:find("^panda bear:") then return "Panda Bear", false
+    elseif low:find("^science bear:") then return "Science Bear", false
+    elseif low:find("^dapper bear:") then return "Dapper Bear", false
+    elseif low:find("^spirit bear:") then return "Spirit Bear", false
+    elseif low:find("^brown bear:") then return "Brown Bear", false
+    end
+
+    -- 2. Exact match in main questline table
+    local matched = QUEST_TO_BEAR[low]
+    if matched then
+        return matched, (matched ~= "Polar Bear")
+    end
+
+    local stripped = low:gsub("^[^:]+:%s*", "")
+    if QUEST_TO_BEAR[stripped] then
+        local m2 = QUEST_TO_BEAR[stripped]
+        return m2, (m2 ~= "Polar Bear")
+    end
+
+    -- 3. Fallback via "Talk to <Bear>" description
+    if talkNpcHint then
+        for _, b in ipairs(QUEST_BEARS) do
+            if talkNpcHint:lower():find(b.name:lower(), 1, true) then
+                return b.name, false
+            end
+        end
+    end
+    return nil, false
 end
 
 -- Parse exact rendered QuestBoxes from PlayerGui.ScreenGui.Menus.Children.Quests
@@ -1268,57 +1168,163 @@ local function countQuestBoxes(qMenu)
     return n
 end
 
-local function openQuestsTabBrieflyIfEmpty()
-    local qMenu, menus = getQuestsMenuFrame()
-    if not (qMenu and menus) then return end
-    if countQuestBoxes(qMenu) > 0 then return end
+local function getGuiClickCenter(btn, useInset)
+    local inset = Vector2.zero
+    if useInset ~= false then
+        local sgParent = btn and btn:FindFirstAncestorOfClass("ScreenGui")
+        if sgParent and not sgParent.IgnoreGuiInset then
+            local okG, gs = pcall(function() return game:GetService("GuiService") end)
+            if okG and gs then inset = gs:GetGuiInset() end
+        end
+    end
+    local pos = btn.AbsolutePosition + btn.AbsoluteSize * 0.5 + inset
+    return math.floor(pos.X), math.floor(pos.Y)
+end
 
-    local tabs = menus:FindFirstChild("ChildTabs")
-    if not tabs then return end
-    local qBtn = tabs:FindFirstChild("Quests Tab")
-    if not qBtn then
-        for _, ch in ipairs(tabs:GetChildren()) do
+local function clickButtonVim(btn, useInset)
+    if not (btn and VirtualInputMgr) then return false end
+    local cx, cy = getGuiClickCenter(btn, useInset)
+    if cx <= 0 or cy <= 0 then return false end
+    local ok = pcall(function()
+        pcall(function() VirtualInputMgr:SendMouseMoveEvent(cx, cy, game) end)
+        task.wait(0.03)
+        VirtualInputMgr:SendMouseButtonEvent(cx, cy, 0, true, game, 0)
+        task.wait(0.05)
+        VirtualInputMgr:SendMouseButtonEvent(cx, cy, 0, false, game, 0)
+    end)
+    return ok
+end
+
+local function clickButtonSafe(btn)
+    if not btn then return false end
+    if type(firesignal) == "function" then
+        pcall(firesignal, btn.MouseButton1Down)
+        pcall(firesignal, btn.MouseButton1Click)
+        pcall(firesignal, btn.MouseButton1Up)
+        pcall(firesignal, btn.Activated)
+    end
+    return clickButtonVim(btn, true)
+end
+
+local function isQuestsUiActuallyOpen(qMenu, menus)
+    if not (qMenu and menus and qMenu.Visible and menus.Visible) then return false end
+    local cam = workspace.CurrentCamera
+    local vpX = (cam and cam.ViewportSize.X > 0) and cam.ViewportSize.X or 1920
+    local ax, aw = qMenu.AbsolutePosition.X, qMenu.AbsoluteSize.X
+    return aw > 20 and ax >= -15 and ax < vpX
+end
+
+local function findQuestsTabButton(menus)
+    local tabs = menus and menus:FindFirstChild("ChildTabs")
+    if tabs then
+        local qt = tabs:FindFirstChild("Quests Tab")
+        if qt then
+            if qt:IsA("GuiButton") then return qt end
+            local inner = qt:FindFirstChildWhichIsA("GuiButton", true)
+            if inner then return inner end
+        end
+        for _, ch in ipairs(tabs:GetDescendants()) do
             if ch:IsA("GuiButton") and ch.Name:lower():find("quest") then
-                qBtn = ch
+                return ch
+            end
+        end
+    end
+    local sg = PG and PG:FindFirstChild("ScreenGui")
+    local qMenu = select(1, getQuestsMenuFrame())
+    if sg then
+        for _, d in ipairs(sg:GetDescendants()) do
+            if d:IsA("GuiButton") and d.Visible and d.AbsoluteSize.X > 6 and (not qMenu or not d:IsDescendantOf(qMenu)) then
+                local n = d.Name:lower()
+                local pn = d.Parent and d.Parent.Name:lower() or ""
+                if n:find("quest") or pn:find("quests tab") then
+                    return d
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function openQuestsTabForRead(forceOpen)
+    if GuiBusy or BusyWithPlanter then return false, nil, nil end
+    local qMenu, menus = getQuestsMenuFrame()
+    if not (qMenu and menus) then return false, nil, nil end
+
+    local boxCount = countQuestBoxes(qMenu)
+    local reallyOpen = isQuestsUiActuallyOpen(qMenu, menus)
+    if not forceOpen and boxCount > 0 then
+        return false, nil, nil
+    end
+    if reallyOpen and boxCount > 0 and not forceOpen then
+        return false, nil, nil
+    end
+
+    local qBtn = findQuestsTabButton(menus)
+    if not qBtn then return false, nil, nil end
+
+    local methodUsed = nil
+    if type(firesignal) == "function" then
+        pcall(firesignal, qBtn.MouseButton1Down)
+        pcall(firesignal, qBtn.MouseButton1Click)
+        pcall(firesignal, qBtn.MouseButton1Up)
+        pcall(firesignal, qBtn.Activated)
+        local tEnd = os.clock() + 0.35
+        while os.clock() < tEnd do
+            if countQuestBoxes(qMenu) > 0 or isQuestsUiActuallyOpen(qMenu, menus) then
+                methodUsed = "firesignal"
                 break
             end
+            task.wait(0.05)
         end
     end
-    if not qBtn then return end
 
-    local function toggleCloseWithFiresignal(sig)
-        if type(firesignal) ~= "function" then return false end
-        pcall(firesignal, sig)
-        task.wait(0.28)
-        if countQuestBoxes(qMenu) > 0 then
-            pcall(firesignal, sig)
-            task.wait(0.12)
-            return true
-        end
-        return false
-    end
-
-    if toggleCloseWithFiresignal(qBtn.MouseButton1Click) then return end
-    if toggleCloseWithFiresignal(qBtn.Activated) then return end
-
-    if VirtualInputMgr then
-        local pos = qBtn.AbsolutePosition + qBtn.AbsoluteSize * 0.5
-        local cx, cy = math.floor(pos.X), math.floor(pos.Y)
-        if cx > 0 and cy > 0 then
-            pcall(function()
-                VirtualInputMgr:SendMouseButtonEvent(cx, cy, 0, true, game, 0)
+    if not methodUsed or countQuestBoxes(qMenu) == 0 then
+        local prevEnabled = MainGuiRef and MainGuiRef.Enabled
+        if MainGuiRef then MainGuiRef.Enabled = false end
+        task.wait(0.04)
+        for _, useInset in ipairs({ true, false }) do
+            clickButtonVim(qBtn, useInset)
+            local tEnd = os.clock() + 0.45
+            while os.clock() < tEnd do
+                if countQuestBoxes(qMenu) > 0 or isQuestsUiActuallyOpen(qMenu, menus) then
+                    methodUsed = useInset and "vim_inset" or "vim_raw"
+                    break
+                end
                 task.wait(0.05)
-                VirtualInputMgr:SendMouseButtonEvent(cx, cy, 0, false, game, 0)
-            end)
-            task.wait(0.32)
-            if countQuestBoxes(qMenu) > 0 then
-                pcall(function()
-                    VirtualInputMgr:SendMouseButtonEvent(cx, cy, 0, true, game, 0)
-                    task.wait(0.05)
-                    VirtualInputMgr:SendMouseButtonEvent(cx, cy, 0, false, game, 0)
-                end)
-                task.wait(0.12)
             end
+            if countQuestBoxes(qMenu) > 0 or methodUsed then break end
+        end
+        if MainGuiRef and prevEnabled ~= nil then
+            MainGuiRef.Enabled = prevEnabled
+        end
+    end
+
+    if methodUsed or countQuestBoxes(qMenu) > 0 then
+        local popEnd = os.clock() + 0.45
+        while countQuestBoxes(qMenu) == 0 and os.clock() < popEnd do
+            task.wait(0.05)
+        end
+        return (not reallyOpen), qBtn, methodUsed
+    end
+    return false, nil, nil
+end
+
+local function closeQuestsTabAfterRead(qMenu, qBtn, methodUsed)
+    local _, menus = getQuestsMenuFrame()
+    if not (qMenu and qBtn and isQuestsUiActuallyOpen(qMenu, menus)) then return end
+    if methodUsed == "firesignal" and type(firesignal) == "function" then
+        pcall(firesignal, qBtn.MouseButton1Click)
+        pcall(firesignal, qBtn.Activated)
+        task.wait(0.14)
+    end
+    if isQuestsUiActuallyOpen(qMenu, menus) then
+        local prevEnabled = MainGuiRef and MainGuiRef.Enabled
+        if MainGuiRef then MainGuiRef.Enabled = false end
+        task.wait(0.03)
+        clickButtonVim(qBtn, methodUsed ~= "vim_raw")
+        task.wait(0.14)
+        if MainGuiRef and prevEnabled ~= nil then
+            MainGuiRef.Enabled = prevEnabled
         end
     end
 end
@@ -1327,7 +1333,6 @@ local function parseTaskTextToObj(descText)
     local txt = tostring(descText or ""):gsub("\n", " ")
     local low = txt:lower()
 
-    -- Extract progress "cur/goal" (last match handles numbers cleanly)
     local cur, goal = nil, nil
     for cStr, gStr in txt:gmatch("([%d,]+)%s*/%s*([%d,]+)") do
         cur = parseNumWithCommas(cStr)
@@ -1340,7 +1345,6 @@ local function parseTaskTextToObj(descText)
         talkNpc = talkNpc:gsub("^%s+", ""):gsub("%s+$", "")
     end
 
-    -- Identify Zone from known 17 fields
     local zone = nil
     for _, f in ipairs(FIELDS) do
         if low:find(f.name:lower(), 1, true) then
@@ -1348,29 +1352,47 @@ local function parseTaskTextToObj(descText)
             break
         end
     end
+    if not zone and low:find("pineapple field", 1, true) then
+        zone = "Pineapple Patch"
+    end
 
-    -- Identify Color
     local color = nil
     if low:find("white pollen") or low:find("white flowers") then color = "White"
     elseif low:find("red pollen") or low:find("red flowers") then color = "Red"
     elseif low:find("blue pollen") or low:find("blue flowers") then color = "Blue" end
 
-    -- Classify Task Type
-    local taskObj = { Type = "Other", Zone = zone, Color = color, Raw = txt }
+    local taskObj = { Type = "Manual", Zone = zone, Color = color, Raw = txt }
 
-    if low:find("sticker%-seeker") or low:find("spark staff") or low:find("nectar") or low:find("planter")
-        or low:find("fireflies") or low:find("portal") or low:find("booster") or low:find("wind shrine")
-        or low:find("craft ") or low:find("blender") or low:find("obtain ") or low:find("feed ")
-        or low:find("raise ") or low:find("discover ") or low:find("use ") or low:find("donate ")
-        or low:find("ant challenge") or low:find("get a score") or low:find("sticker") or low:find("chased")
-        or low:find("total ") or low:find("reach ") then
+    -- Check un-automatable / special tasks FIRST so keywords like "sunflower seed" don't misclassify
+    if low:find("ant field") or low:find("hub field") or low:find("nectar") or low:find("planter")
+        or low:find("puffshroom") or low:find("wind shrine") or low:find("donate ") or low:find("blender")
+        or low:find("craft ") or low:find("feed ") or low:find("raise ") or low:find("discover ")
+        or low:find("use ") or low:find("purchase ") or low:find("equip ") or low:find("earn ")
+        or low:find("match ") or low:find("memory match") or low:find("share ") or low:find("catch ")
+        or low:find("sticker") or low:find("mutation") or low:find("robo bear") or low:find("cogs")
+        or low:find("ant challenge") or low:find("get a score") or low:find("obtain ") or low:find("reach ")
+        or low:find("from sparkles") or low:find("sparkles") or low:find("from sprouts") or low:find("sprout tokens")
+        or low:find("festive gift") or low:find("stick bug") or low:find("stick nymph")
+        or low:find("mondo chick") or low:find("wild windy") or low:find("windy bee")
+        or low:find("beequip") or low:find("polar bear quest") or low:find("blown away")
+        or low:find("conversion links") or low:find("meteors") or low:find("fireflies") then
         taskObj.Type = "Manual"
-    elseif low:find("goo") then
-        taskObj.Type = "Collect Goo"
     elseif low:find("defeat") then
         local mobPart = txt:match("[Dd]efeat%s+[%d,]+%s+([^%.|]+)")
-        taskObj.Type = "Defeat Monsters"
-        taskObj.MonsterType = singularizeMob(mobPart or "")
+        local mob = singularizeMob(mobPart or "")
+        if BOSS_OR_SPECIAL_MOBS[mob] or not MOB_INFO[mob] then
+            taskObj.Type = "ManualBoss"
+            taskObj.MonsterType = mob
+        else
+            taskObj.Type = "Defeat Monsters"
+            taskObj.MonsterType = mob
+        end
+    elseif low:find("pop ") and low:find("bubble") then
+        taskObj.Type = "Pop Bubbles"
+    elseif low:find("spawn ") and low:find("flame") then
+        taskObj.Type = "Spawn Flames"
+    elseif low:find("goo") then
+        taskObj.Type = "Collect Goo"
     elseif low:find("pollen") then
         taskObj.Type = "Collect Pollen"
     elseif low:find("tokens") then
@@ -1386,20 +1408,29 @@ local function parseTaskTextToObj(descText)
     return taskObj, cur, goal, isDone, talkNpc
 end
 
-local function readLiveQuestBoxes(stats)
-    openQuestsTabBrieflyIfEmpty()
+local function makeSubTaskSig(tObj)
+    return string.format("%s|%s|%s|%s",
+        tostring(tObj.Type or ""),
+        tostring(tObj.Zone or ""),
+        tostring(tObj.Color or ""),
+        tostring(tObj.MonsterType or tObj.Token or ""))
+end
+
+local function readBearQuest(bearName, forceRefresh)
     local qMenu = select(1, getQuestsMenuFrame())
     if not qMenu then return nil end
 
-    local boxes = {}
+    local unlockedBees = getUnlockedBeeCount(fetchPlayerStatsSafe())
+    local openedByUs, qBtn, methodUsed = openQuestsTabForRead(forceRefresh)
+    local matches = {}
+
     for _, d in ipairs(qMenu:GetDescendants()) do
         if d.Name == "QuestBox" then
             local tb = d:FindFirstChild("TitleBarBG") and d.TitleBarBG:FindFirstChild("TitleBar")
             local title = tb and tostring(tb.Text or "") or ""
             if title ~= "" then
                 local tasks = {}
-                local allDone = true
-                local talkNpc = inferNpcFromQuest(title)
+                local talkNpc = nil
 
                 for _, ch in ipairs(d:GetChildren()) do
                     if ch.Name == "TaskBar" then
@@ -1410,9 +1441,7 @@ local function readLiveQuestBoxes(stats)
                         local tObj, cur, goal, isDone, tNpc = parseTaskTextToObj(descTxt)
                         if tNpc then talkNpc = tNpc end
                         if fillScale >= 0.999 then isDone = true end
-                        if not isDone then allDone = false end
 
-                        -- Read exact live cur/goal directly from QuestBox
                         local rem = 0
                         if not isDone then
                             if cur and goal then
@@ -1425,6 +1454,7 @@ local function readLiveQuestBoxes(stats)
 
                         table.insert(tasks, {
                             task = tObj,
+                            sig = makeSubTaskSig(tObj),
                             cur = cur or (isDone and 1 or 0),
                             goal = goal or 1,
                             remaining = rem,
@@ -1434,188 +1464,400 @@ local function readLiveQuestBoxes(stats)
                     end
                 end
 
-                -- Re-evaluate allDone after delta
-                allDone = (#tasks > 0)
-                for _, ti in ipairs(tasks) do
-                    if not ti.isDone then allDone = false; break end
-                end
-
-                table.insert(boxes, {
-                    name = title,
-                    npc = talkNpc,
-                    tasks = tasks,
-                    allDone = allDone,
-                })
-            end
-        end
-    end
-
-    if #boxes > 0 then
-        if qMenu.Visible and stats and stats.Totals then
-            LastTotalsSnapshot = stats.Totals
-            QuestBoxSnapTime = os.clock()
-        elseif not LastTotalsSnapshot and stats and stats.Totals then
-            LastTotalsSnapshot = stats.Totals
-            QuestBoxSnapTime = os.clock()
-        end
-        CachedBoxQuests = boxes
-    end
-    return boxes
-end
-
-local function evaluateQuests(stats)
-    local readyTurnIns = {}
-    local candidates = {}
-
-    local boxes = readLiveQuestBoxes(stats)
-    if boxes and #boxes > 0 then
-        -- Count field overlaps across quests for synergy bonus (e.g. Clover Field finishes 4 quests at once!)
-        local fieldOverlaps = {}
-        for _, qb in ipairs(boxes) do
-            if not qb.allDone then
-                for _, ti in ipairs(qb.tasks) do
-                    if not ti.isDone and ti.task.Type == "Collect Pollen" and ti.task.Zone then
-                        fieldOverlaps[ti.task.Zone] = (fieldOverlaps[ti.task.Zone] or 0) + 1
-                    end
-                end
-            end
-        end
-
-        for _, qb in ipairs(boxes) do
-            if qb.allDone and qb.npc then
-                table.insert(readyTurnIns, { name = qb.name, npc = qb.npc, pool = nil })
-            else
-                local totalEstSec = 0
-                local bestTask = nil
-                local bestTaskSec = 1e10
-                local sumPct = 0
-                local automatableCount = 0
-
-                for _, ti in ipairs(qb.tasks) do
-                    sumPct = sumPct + ti.pct
-                    if not ti.isDone then
-                        local sec = estimateTaskSeconds(ti.task, ti.remaining, stats)
-                        if sec < 1e8 then
-                            automatableCount = automatableCount + 1
-                            if ti.task.Type == "Collect Pollen" and ti.task.Zone and (fieldOverlaps[ti.task.Zone] or 0) > 1 then
-                                sec = sec / (1 + 0.25 * (fieldOverlaps[ti.task.Zone] - 1))
+                local questBear, isMain = identifyQuestBear(title, talkNpc)
+                if questBear == bearName then
+                    local allDone = (#tasks > 0)
+                    local hasManual = false
+                    local hasAuto = false
+                    for _, ti in ipairs(tasks) do
+                        if not ti.isDone then
+                            allDone = false
+                            local tt = ti.task.Type
+                            local locked = ti.task.Zone and getFieldUnlockRequirement(ti.task.Zone) > unlockedBees
+                            if tt == "Manual" or tt == "ManualBoss" or locked then
+                                hasManual = true
+                            else
+                                hasAuto = true
                             end
-                            totalEstSec = totalEstSec + sec
-                            if sec < bestTaskSec then
-                                bestTaskSec = sec
-                                bestTask = {
-                                    task = ti.task,
-                                    done = ti.cur,
-                                    goal = ti.goal,
-                                    remaining = ti.remaining,
-                                    pct = ti.pct,
-                                    estSec = sec,
-                                }
-                            end
-                        else
-                            -- Un-automatable task in same quest: add penalty so fully completable quests win first!
-                            totalEstSec = totalEstSec + 100000
                         end
                     end
-                end
-
-                if bestTask and automatableCount > 0 then
-                    table.insert(candidates, {
-                        name = qb.name,
-                        npc = qb.npc,
-                        pool = nil,
-                        taskInfo = bestTask,
-                        avgPct = sumPct / math.max(1, #qb.tasks),
-                        totalEstSec = totalEstSec,
+                    local tier = allDone and 1 or ((not hasManual) and 2 or (hasAuto and 3 or 4))
+                    local guiY = 0
+                    pcall(function() guiY = d.AbsolutePosition.Y end)
+                    table.insert(matches, {
+                        name = title,
+                        bear = questBear,
+                        isMain = isMain == true,
+                        tier = tier,
+                        guiY = guiY,
+                        layoutOrder = d.LayoutOrder or 0,
+                        idx = #matches + 1,
+                        tasks = tasks,
+                        allDone = allDone,
                     })
                 end
             end
         end
-
-        table.sort(candidates, function(a, b)
-            return a.totalEstSec < b.totalEstSec
-        end)
-        return readyTurnIns, candidates[1]
     end
 
-    -- Clean fallback if QuestBoxes haven't rendered yet: inspect stats.Quests.Active skipping hidden/expired quests
-    if stats and stats.Quests and stats.Quests.Active then
-        ensureQuestDefsForActive(stats.Quests.Active)
-        local npcsW = workspace:FindFirstChild("NPCs")
-        for _, aq in ipairs(stats.Quests.Active) do
-            local def = aq.Name and QuestDefs[aq.Name]
-            if def and not def.hidden and not def.hasExp and #(def.tasks or {}) > 0 then
-                local startVals = aq.StartValues or {}
-                local allDone = true
-                local totalEstSec = 0
-                local bestTask = nil
-                local bestTaskSec = 1e10
-                local sumPct = 0
-                local automatableCount = 0
+    if openedByUs then
+        closeQuestsTabAfterRead(qMenu, qBtn, methodUsed)
+    end
 
-                for i, t in ipairs(def.tasks) do
-                    local goal = computeDynamicPoolAmount(t, def.pool, stats)
-                    local done, pct = 0, 0
-                    if goal and goal > 0 then
-                        local nowVal = getCurrentTaskStat(t, stats)
-                        if t.Type == "Have Bees" then
-                            done = nowVal
-                        else
-                            done = math.max(0, nowVal - (tonumber(startVals[i]) or 0))
-                        end
-                        pct = math.clamp(done / goal, 0, 1)
-                    end
-                    sumPct = sumPct + pct
-                    if pct < 0.999 then
-                        allDone = false
-                        local rem = goal and math.max(0, goal - done) or 1
-                        local sec = estimateTaskSeconds(t, rem, stats)
-                        if sec < 1e8 then
-                            automatableCount = automatableCount + 1
-                            totalEstSec = totalEstSec + sec
-                            if sec < bestTaskSec then
-                                bestTaskSec = sec
-                                bestTask = {
-                                    task = t,
-                                    done = done,
-                                    goal = goal or 1,
-                                    remaining = rem,
-                                    pct = pct,
-                                    estSec = sec,
-                                }
-                            end
-                        else
-                            totalEstSec = totalEstSec + 100000
-                        end
-                    end
-                end
-
-                if allDone and def.npc then
-                    local npcM = npcsW and npcsW:FindFirstChild(def.npc)
-                    if npcM and (npcM:FindFirstChild("Platform") and npcM.Platform:FindFirstChild("AlertPos") and npcM.Platform.AlertPos:FindFirstChild("AlertGui") and npcM.Platform.AlertPos.AlertGui:FindFirstChild("ImageLabel") and npcM.Platform.AlertPos.AlertGui.ImageLabel.ImageTransparency < 0.5) then
-                        table.insert(readyTurnIns, { name = def.name, npc = def.npc, pool = def.pool })
-                    end
-                elseif bestTask and automatableCount > 0 then
-                    table.insert(candidates, {
-                        name = def.name,
-                        npc = def.npc,
-                        pool = def.pool,
-                        taskInfo = bestTask,
-                        avgPct = sumPct / math.max(1, #def.tasks),
-                        totalEstSec = totalEstSec,
-                    })
-                end
-            end
+    if #matches == 0 then return nil end
+    table.sort(matches, function(a, b)
+        if a.tier ~= b.tier then
+            return a.tier < b.tier
         end
-        table.sort(candidates, function(a, b) return a.totalEstSec < b.totalEstSec end)
-        return readyTurnIns, candidates[1]
-    end
-
-    return {}, nil
+        if a.isMain ~= b.isMain then
+            return a.isMain
+        end
+        if math.abs(a.guiY - b.guiY) > 2 then
+            return a.guiY < b.guiY
+        end
+        if a.layoutOrder ~= b.layoutOrder then
+            return a.layoutOrder < b.layoutOrder
+        end
+        return a.idx < b.idx
+    end)
+    return matches[1]
 end
 
 -- ============================================================================
--- NPC INTERACTION (AUTO COLLECT QUEST & AUTO GET QUEST)
+-- MONSTER SPAWNERS, COOLDOWNS & ATTACK-DODGING COMBAT
+-- ============================================================================
+local function parseTimerSeconds(txt)
+    local clean = tostring(txt or ""):gsub("%s+", "")
+    local h, m, s = clean:match("(%d+):(%d+):(%d+)")
+    if h then return tonumber(h) * 3600 + tonumber(m) * 60 + tonumber(s) end
+    local m2, s2 = clean:match("(%d+):(%d+)")
+    if m2 then return tonumber(m2) * 60 + tonumber(s2) end
+    local secOnly = clean:match(":(%d+)s") or clean:match("^(%d+)s$")
+    if secOnly then return tonumber(secOnly) or 0 end
+    return 0
+end
+
+local function readSpawnerTimerSec(sp)
+    if not (sp and typeof(sp) == "Instance") then return 0 end
+    for _, d in ipairs(sp:GetDescendants()) do
+        if d:IsA("TextLabel") and d.Visible and #d.Text > 0 then
+            local guiObj = d:FindFirstAncestorWhichIsA("BillboardGui") or d:FindFirstAncestorWhichIsA("SurfaceGui")
+            if not guiObj or guiObj.Enabled ~= false then
+                local sec = parseTimerSeconds(d.Text)
+                if sec > 0 then
+                    SpawnerCooldowns[sp] = os.clock() + sec
+                    return sec
+                end
+            end
+        end
+    end
+    return 0
+end
+
+local function getSpawnerRemainingCd(sp, mobName, stats)
+    local liveSec = readSpawnerTimerSec(sp)
+    if liveSec > 0 then return liveSec end
+
+    local cachedRem = (SpawnerCooldowns[sp] and (SpawnerCooldowns[sp] - os.clock())) or 0
+    if cachedRem > 0 then return cachedRem end
+
+    if typeof(sp) == "Instance" and stats and stats.MonsterTimes then
+        local lastKill = tonumber(stats.MonsterTimes[sp.Name])
+        local baseCd = (MOB_INFO[mobName] and MOB_INFO[mobName].cd) or 300
+        if lastKill and lastKill > 0 then
+            local elapsed = workspace:GetServerTimeNow() - lastKill
+            if elapsed >= 0 and elapsed < (baseCd * 0.72) then
+                return math.max(1, math.floor(baseCd * 0.85 - elapsed))
+            end
+        end
+    end
+    return 0
+end
+
+local function getSpawnerFieldAndPos(sp)
+    local pos = sp:IsA("BasePart") and sp.Position or nil
+    if not pos then
+        local ok, p = pcall(function() return sp:GetPivot().Position end)
+        pos = ok and p or nil
+    end
+    local terr = sp:FindFirstChild("Territory")
+    local tVal = terr and terr.Value
+    local terrPart = (tVal and tVal:IsA("BasePart")) and tVal or nil
+    local fieldName = nil
+    if tVal then
+        if getFieldBounds(tVal.Name) then
+            fieldName = tVal.Name
+        elseif tVal.Name == "MushroomZone" then
+            fieldName = "Mushroom Field"
+        elseif terrPart then
+            fieldName = getClosestFieldToPos(terrPart.Position)
+        end
+    end
+    if not fieldName and pos then
+        fieldName = getClosestFieldToPos(pos)
+    end
+    local triggerPos = nil
+    if terrPart then
+        triggerPos = Vector3.new(terrPart.Position.X, terrPart.Position.Y + terrPart.Size.Y * 0.5 + 2.8, terrPart.Position.Z)
+    elseif fieldName then
+        local fPos, fSize = getFieldBounds(fieldName)
+        if fPos then
+            triggerPos = Vector3.new(fPos.X, getFieldStandY(fPos, fSize), fPos.Z)
+        end
+    end
+    return fieldName, pos, triggerPos
+end
+
+local function getMobSpawnersFor(mobName, unlockedBees, stats)
+    local out = {}
+    local ms = workspace:FindFirstChild("MonsterSpawners")
+    if ms then
+        for _, sp in ipairs(ms:GetChildren()) do
+            local mt = sp:FindFirstChild("MonsterType")
+            local spType = mt and tostring(mt.Value) or sp.Name
+            if spType == mobName or sp.Name:lower():find(mobName:lower(), 1, true) then
+                local fName, pos, trigPos = getSpawnerFieldAndPos(sp)
+                if fName and pos and getFieldUnlockRequirement(fName) <= unlockedBees then
+                    table.insert(out, {
+                        spawner = sp,
+                        fieldName = fName,
+                        pos = pos,
+                        triggerPos = trigPos or pos,
+                        cdSec = getSpawnerRemainingCd(sp, mobName, stats),
+                    })
+                end
+            end
+        end
+    end
+    if #out == 0 and MOB_INFO[mobName] then
+        for _, fName in ipairs(MOB_INFO[mobName].fields) do
+            if getFieldUnlockRequirement(fName) <= unlockedBees then
+                local fPos, fSize = getFieldBounds(fName)
+                if fPos then
+                    local key = mobName .. "|" .. fName
+                    local trigPos = Vector3.new(fPos.X, getFieldStandY(fPos, fSize), fPos.Z)
+                    local rem = (SpawnerCooldowns[key] and math.max(0, SpawnerCooldowns[key] - os.clock())) or 0
+                    table.insert(out, { spawner = key, fieldName = fName, pos = fPos, triggerPos = trigPos, cdSec = rem })
+                end
+            end
+        end
+    end
+    table.sort(out, function(a, b) return a.cdSec < b.cdSec end)
+    return out
+end
+
+local function getMobBestReadyAndMinCd(mobName, unlockedBees, stats)
+    local list = getMobSpawnersFor(mobName, unlockedBees, stats)
+    if #list == 0 then return nil, 99999 end
+    for _, entry in ipairs(list) do
+        if entry.cdSec <= 0 then
+            return entry, 0
+        end
+    end
+    return list[1], list[1].cdSec
+end
+
+local function findAliveMobs(mobName, fieldPos)
+    local monsters = workspace:FindFirstChild("Monsters")
+    if not monsters or not fieldPos then return {} end
+    local lowMob = mobName:lower()
+    local list = {}
+    for _, m in ipairs(monsters:GetChildren()) do
+        if m:IsA("Model") then
+            local mt = m:FindFirstChild("MonsterType")
+            local mType = mt and tostring(mt.Value) or ""
+            local nameMatch = (mType == mobName) or (m.Name:lower():find(lowMob, 1, true) ~= nil)
+            if nameMatch and isMonsterTargetOursOrShared(m) then
+                local mRoot = m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart or m:FindFirstChildWhichIsA("BasePart")
+                if mRoot then
+                    local hnt = m:FindFirstChild("Hunter")
+                    local tgt = m:FindFirstChild("Target")
+                    local explicitlyMine = (hnt and tonumber(hnt.Value) == LP.UserId) or (tgt and tostring(tgt.Value) == LP.Name)
+                    local d = (Vector2.new(mRoot.Position.X - fieldPos.X, mRoot.Position.Z - fieldPos.Z)).Magnitude
+                    if explicitlyMine or d < 170 then
+                        table.insert(list, { model = m, root = mRoot, dist = d })
+                    end
+                end
+            end
+        end
+    end
+    table.sort(list, function(a, b) return a.dist < b.dist end)
+    return list
+end
+
+local function collectMobDropTokens(fieldName, fieldPos, fieldSize, durationSec)
+    local endT = os.clock() + (durationSec or 5.0)
+    setCollectorActive(false)
+    while Active and State.AutoQuest and not State.ForceConvert and not BusyWithQuestAction and os.clock() < endT do
+        local root, hum = getCharParts()
+        if not (root and hum and hum.Health > 0) then break end
+        local zones = getActiveDangerZones()
+        local tok = select(1, findNearestFieldToken(fieldPos, fieldSize, root.Position, zones))
+        if tok then
+            State.Status = string.format("🎁 Zbieram dropy z moba (%ds)...", math.max(1, math.ceil(endT - os.clock())))
+            dashToFieldToken(tok, fieldPos, fieldSize)
+        else
+            local standY = getFieldStandY(fieldPos, fieldSize)
+            local ang = os.clock() * 3.0
+            local pt = Vector3.new(fieldPos.X + math.cos(ang) * 12, standY, fieldPos.Z + math.sin(ang) * 12)
+            pt = pushPosSafeFromDanger(pt, fieldPos, fieldSize, zones)
+            root.CFrame = CFrame.new(pt)
+            zeroVel(root)
+            task.wait(0.1)
+        end
+    end
+end
+
+local function huntMobEntry(mobName, entry, remainingKillsNeeded)
+    local fieldName = entry.fieldName
+    local fPos, fSize = getFieldBounds(fieldName)
+    if not (fPos and fSize) then return false end
+
+    local standY = getFieldStandY(fPos, fSize)
+    local landTarget = entry.triggerPos or Vector3.new(fPos.X, standY, fPos.Z)
+    State.SelectedField = fieldName
+    State.Status = string.format("⚔️ Lecę na %s (%s)...", mobName, fieldName)
+    setCollectorActive(false)
+    if not glideToPos(landTarget, 185, function() return not State.AutoQuest or State.ForceConvert or BusyWithQuestAction end) then
+        return false
+    end
+
+    -- Walk along the ground inside field/Territory to trigger spawner & wait for mob spawn
+    local spawnWaitEnd = os.clock() + 7.5
+    local aliveList = {}
+    local sweepIdx = 0
+    local spPos = entry.pos or fPos
+    local sweepPoints = {
+        Vector3.new(fPos.X, standY, fPos.Z),
+        Vector3.new(
+            math.clamp(spPos.X, fPos.X - fSize.X * 0.42, fPos.X + fSize.X * 0.42),
+            standY,
+            math.clamp(spPos.Z, fPos.Z - fSize.Z * 0.42, fPos.Z + fSize.Z * 0.42)
+        ),
+        Vector3.new(fPos.X + fSize.X * 0.25, standY, fPos.Z + fSize.Z * 0.25),
+        Vector3.new(fPos.X - fSize.X * 0.25, standY, fPos.Z - fSize.Z * 0.25),
+    }
+
+    while Active and State.AutoQuest and not State.ForceConvert and not BusyWithQuestAction and os.clock() < spawnWaitEnd do
+        if typeof(entry.spawner) == "Instance" then
+            local cd = readSpawnerTimerSec(entry.spawner)
+            if cd > 0 then
+                State.Status = string.format("⏳ %s na %s ma cooldown (%ds)", mobName, fieldName, math.ceil(cd))
+                return false
+            end
+        end
+        aliveList = findAliveMobs(mobName, fPos)
+        if #aliveList > 0 then break end
+
+        local root = select(1, getCharParts())
+        if root then
+            sweepIdx = (sweepIdx % #sweepPoints) + 1
+            local targetPt = (mobName == "Werewolf") and landTarget or sweepPoints[sweepIdx]
+            root.CFrame = CFrame.new(targetPt)
+            zeroVel(root)
+        end
+        task.wait(0.35)
+    end
+
+    if #aliveList == 0 then
+        -- Not on cooldown label, just didn't spawn yet (short retry)
+        SpawnerCooldowns[entry.spawner] = os.clock() + 8.0
+        return false
+    end
+
+    local st0 = fetchPlayerStatsSafe(true)
+    local killsBefore = (st0 and st0.Totals and st0.Totals.Kills and st0.Totals.Kills[mobName]) or 0
+    local radius = (MOB_INFO[mobName] and MOB_INFO[mobName].radius) or 14
+    local fightEnd = os.clock() + 65.0
+    local prevT = os.clock()
+    local lastKillCheck = 0
+    local anyKilled = false
+    local needKills = math.max(1, tonumber(remainingKillsNeeded) or 99)
+
+    while Active and State.AutoQuest and not State.ForceConvert and not BusyWithQuestAction and os.clock() < fightEnd do
+        if PlanterInterruptAt > 0 and os.clock() >= PlanterInterruptAt then break end
+        local root, hum = getCharParts()
+        if not (root and hum and hum.Health > 0) then break end
+
+        aliveList = findAliveMobs(mobName, fPos)
+        if #aliveList == 0 then
+            anyKilled = true
+            break
+        end
+
+        if (os.clock() - lastKillCheck) >= 0.55 then
+            lastKillCheck = os.clock()
+            local st1 = fetchPlayerStatsSafe(true)
+            local killsNow = (st1 and st1.Totals and st1.Totals.Kills and st1.Totals.Kills[mobName]) or killsBefore
+            local gained = killsNow - killsBefore
+            if gained > 0 then
+                anyKilled = true
+                if gained >= needKills then
+                    break
+                end
+            end
+        end
+
+        -- Kite around nearest mob on the field so bees attack while dodging all mob hits
+        setCharNoclip(true)
+        local now = os.clock()
+        local dt = math.min(now - prevT, 0.05)
+        prevT = now
+
+        local primary = aliveList[1].root
+        local mp = primary.Position
+        local ang = now * 3.4
+        local tx = math.clamp(mp.X + math.cos(ang) * radius, fPos.X - fSize.X * 0.45, fPos.X + fSize.X * 0.45)
+        local tz = math.clamp(mp.Z + math.sin(ang) * radius, fPos.Z - fSize.Z * 0.45, fPos.Z + fSize.Z * 0.45)
+        local ty = math.max(standY + 2.8, mp.Y + 2.2)
+
+        -- Also repel away from any secondary mob (e.g. 2nd Scorpion on Rose Field)
+        for i = 2, #aliveList do
+            local m2Pos = aliveList[i].root.Position
+            local dx = tx - m2Pos.X
+            local dz = tz - m2Pos.Z
+            local d2 = dx * dx + dz * dz
+            if d2 < 144 and d2 > 0.01 then
+                local d = math.sqrt(d2)
+                tx = math.clamp(m2Pos.X + (dx / d) * 13.0, fPos.X - fSize.X * 0.45, fPos.X + fSize.X * 0.45)
+                tz = math.clamp(m2Pos.Z + (dz / d) * 13.0, fPos.Z - fSize.Z * 0.45, fPos.Z + fSize.Z * 0.45)
+            end
+        end
+
+        local dest = Vector3.new(tx, ty, tz)
+        local diff = dest - root.Position
+        local step = 120 * dt
+        local nextPos = (diff.Magnitude <= step) and dest or (root.Position + diff.Unit * step)
+        root.CFrame = CFrame.new(nextPos)
+        zeroVel(root)
+        State.Status = string.format("⚔️ Biję %s (%s | żywych: %d)...", mobName, fieldName, #aliveList)
+        RunService.Heartbeat:Wait()
+    end
+
+    setCharNoclip(false)
+    if not anyKilled then
+        local stEnd = fetchPlayerStatsSafe(true)
+        local killsEnd = (stEnd and stEnd.Totals and stEnd.Totals.Kills and stEnd.Totals.Kills[mobName]) or killsBefore
+        if killsEnd > killsBefore then
+            anyKilled = true
+        end
+    end
+
+    if anyKilled then
+        local baseCd = (MOB_INFO[mobName] and MOB_INFO[mobName].cd) or 300
+        SpawnerCooldowns[entry.spawner] = os.clock() + baseCd
+        task.wait(0.45)
+        if typeof(entry.spawner) == "Instance" then
+            readSpawnerTimerSec(entry.spawner)
+        end
+        collectMobDropTokens(fieldName, fPos, fSize, 6.5)
+        return true
+    end
+    return false
+end
+
+-- ============================================================================
+-- NPC INTERACTION (PRESS E + MOUSE CLICK BOTTOM-CENTER DIALOGUE UNTIL GONE)
 -- ============================================================================
 local function getNpcAlertVisible(npcModel)
     local plat = npcModel and npcModel:FindFirstChild("Platform")
@@ -1627,7 +1869,7 @@ end
 
 local function getNpcCirclePos(npcModel)
     if not npcModel then return nil end
-    local circle = npcModel:FindFirstChild("Circle")
+    local circle = npcModel:FindFirstChild("Circle", true)
     if circle and circle:IsA("BasePart") then
         return circle.Position
     end
@@ -1635,100 +1877,96 @@ local function getNpcCirclePos(npcModel)
     return (ok and cf) and cf.Position or nil
 end
 
-local function clickButtonSafe(btn)
-    if not btn then return false end
-    if type(firesignal) == "function" then
-        local ok1 = pcall(firesignal, btn.MouseButton1Click)
-        local ok2 = pcall(firesignal, btn.Activated)
-        if ok1 or ok2 then return true end
-    end
-    if VirtualInputMgr then
-        local okV = pcall(function()
-            local pos = btn.AbsolutePosition + btn.AbsoluteSize * 0.5
-            local cx, cy = math.floor(pos.X), math.floor(pos.Y)
-            if cx > 0 and cy > 0 then
-                VirtualInputMgr:SendMouseButtonEvent(cx, cy, 0, true, game, 0)
-                task.wait(0.04)
-                VirtualInputMgr:SendMouseButtonEvent(cx, cy, 0, false, game, 0)
-            end
-        end)
-        if okV then return true end
-    end
-    return false
-end
-
-local function finishNpcDialogueIfOpen()
+local function clickBottomCenterDialogue()
     local sg = PG and PG:FindFirstChild("ScreenGui")
     local npcGui = sg and sg:FindFirstChild("NPC")
     if not (npcGui and npcGui.Visible) then return false end
 
-    local overlay = npcGui:FindFirstChild("ButtonOverlay")
     local optFrame = npcGui:FindFirstChild("OptionFrame")
-    local tEnd = os.clock() + 8.0
-    while Active and npcGui.Visible and os.clock() < tEnd do
-        if optFrame and optFrame.Visible then
-            local opt1 = optFrame:FindFirstChild("Option1")
-            if opt1 and opt1.Visible then
-                clickButtonSafe(opt1)
-                task.wait(0.18)
-            end
+    if optFrame and optFrame.Visible then
+        local opt1 = optFrame:FindFirstChild("Option1")
+        if opt1 and opt1.Visible then
+            clickButtonSafe(opt1)
+            task.wait(0.14)
         end
-        if overlay then
-            clickButtonSafe(overlay)
+    end
+
+    local overlay = npcGui:FindFirstChild("ButtonOverlay")
+    if overlay and type(firesignal) == "function" then
+        pcall(firesignal, overlay.MouseButton1Click)
+        pcall(firesignal, overlay.Activated)
+    end
+
+    if VirtualInputMgr then
+        local cx, cy = nil, nil
+        local targetGui = (overlay and overlay.AbsoluteSize.Y > 10) and overlay or npcGui
+        if targetGui and targetGui.AbsoluteSize.X > 10 and targetGui.AbsoluteSize.Y > 10 then
+            cx, cy = getGuiClickCenter(targetGui)
+        else
+            local cam = workspace.CurrentCamera
+            local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+            cx, cy = math.floor(vp.X * 0.5), math.floor(vp.Y * 0.80)
         end
-        task.wait(0.11)
+        if cx > 0 and cy > 0 then
+            pcall(function()
+                VirtualInputMgr:SendMouseButtonEvent(cx, cy, 0, true, game, 0)
+                task.wait(0.03)
+                VirtualInputMgr:SendMouseButtonEvent(cx, cy, 0, false, game, 0)
+            end)
+        end
     end
     return true
 end
 
-local function interactWithNpc(npcName, actionKind, questName, poolName)
+local function triggerTalkAndSkipDialogue(bearName)
     local npcsW = workspace:FindFirstChild("NPCs")
-    local npcModel = npcsW and npcsW:FindFirstChild(npcName)
+    local npcModel = npcsW and npcsW:FindFirstChild(bearName)
     local pos = getNpcCirclePos(npcModel)
     if not pos then return false end
 
-    BusyWithQuestAction = true
-    State.Status = string.format("🐻 Lecę do %s (%s)...", npcName, actionKind == "collect" and "odbiór" or "nowy quest")
-    local okMove = glideToPos(pos, 180)
-    if not okMove then
-        BusyWithQuestAction = false
-        return false
-    end
-    task.wait(0.3)
-
-    -- 1. Try direct server remote cleanly while standing on NPC Circle
-    if actionKind == "collect" then
-        if poolName and CompletePoolEv then
-            pcall(function() CompletePoolEv:FireServer(poolName) end)
-        elseif questName and CompleteQuestEv then
-            pcall(function() CompleteQuestEv:FireServer(questName) end)
-        end
-    else
-        if poolName and GivePoolEv then
-            pcall(function() GivePoolEv:FireServer(poolName) end)
-        elseif questName and GiveQuestEv then
-            pcall(function() GiveQuestEv:FireServer(questName) end)
-        end
-    end
+    if not glideToPos(pos, 180) then return false end
     task.wait(0.35)
 
-    -- 2. If NPC still shows Alert (!) or needs dialogue (storyline quests / dialog-gated rewards), talk cleanly via ActivateButton!
-    if getNpcAlertVisible(npcModel) then
-        local sg = PG and PG:FindFirstChild("ScreenGui")
-        local ab = sg and sg:FindFirstChild("ActivateButton")
-        if ab and ab.Visible then
-            local _, txt = getActivateButtonText()
-            if txt:lower():find("talk") or txt:lower():find(npcName:lower():sub(1, 4)) then
-                clickButtonSafe(ab)
-                task.wait(0.25)
-                finishNpcDialogueIfOpen()
-                task.wait(0.35)
+    local sg = PG and PG:FindFirstChild("ScreenGui")
+    local npcGui = sg and sg:FindFirstChild("NPC")
+    if not npcGui then return false end
+
+    local opened = npcGui.Visible
+    for attempt = 1, 3 do
+        if opened then break end
+        if VirtualInputMgr then
+            pcall(function()
+                VirtualInputMgr:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+                task.wait(0.06)
+                VirtualInputMgr:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+            end)
+        end
+        local vis, txt, ab = getActivateButtonText()
+        if vis and ab and (txt:lower():find("talk") or txt:lower():find(bearName:lower():sub(1, 4))) then
+            clickButtonSafe(ab)
+        end
+        local waitOpen = os.clock() + 1.1
+        while Active and os.clock() < waitOpen do
+            if npcGui.Visible then
+                opened = true
+                break
             end
+            task.wait(0.08)
+        end
+        if not opened and attempt < 3 then
+            glideToPos(pos, 140)
+            task.wait(0.2)
         end
     end
 
-    NpcVisitCooldown[npcName] = os.clock() + 18.0
-    BusyWithQuestAction = false
+    if not opened then return false end
+
+    local skipEnd = os.clock() + 24.0
+    while Active and npcGui.Visible and os.clock() < skipEnd do
+        clickBottomCenterDialogue()
+        task.wait(0.14)
+    end
+    task.wait(0.45)
     return true
 end
 
@@ -1770,7 +2008,7 @@ local function releaseVimMouse()
     end
 end
 
-local function setCollectorActive(wantOn, hum)
+setCollectorActive = function(wantOn, hum)
     if wantOn then
         local now = os.clock()
         if hum and isScoopAnimPlaying(hum) then
@@ -1819,7 +2057,7 @@ end
 
 task.spawn(function()
     while Active do
-        if isFarmingActive() and not State.Converting and not State.ForceConvert and not BusyWithQuestAction then
+        if isFarmingActive() and not State.Converting and not State.ForceConvert and not BusyWithQuestAction and not BusyWithPlanter then
             local fPos, fSize = getFieldBounds(State.SelectedField)
             local root, hum = getCharParts()
             if fPos and fSize and root and hum and hum.Health > 0 and isInsideField(root.Position, fPos, fSize, 0.62) then
@@ -1864,13 +2102,19 @@ local function farmOneCycleOnField(fieldName, statusPrefix)
 
     setCollectorActive(true, hum)
     local pol, cap = getCoreStats()
-    local anyTok = State.AllTokens and select(1, findNearestAnyToken(root.Position, 150)) or nil
+    local zones = getActiveDangerZones()
+    if isPosNearDanger(root.Position, zones) then
+        local safeNow = pushPosSafeFromDanger(root.Position, fPos, fSize, zones)
+        root.CFrame = CFrame.new(Vector3.new(safeNow.X, getFieldStandY(fPos, fSize), safeNow.Z))
+        zeroVel(root)
+    end
+    local anyTok = State.AllTokens and select(1, findNearestAnyToken(root.Position, 150, zones)) or nil
     if anyTok then
         State.Status = string.format("🧲 %s%s | All Tokens (%s/%s)", statusPrefix or "", fieldName, formatNum(pol), formatNum(cap))
         dashToAnyToken(anyTok)
         return
     end
-    local tok = State.CollectTokens and select(1, findNearestFieldToken(fPos, fSize, root.Position)) or nil
+    local tok = State.CollectTokens and select(1, findNearestFieldToken(fPos, fSize, root.Position, zones)) or nil
     if tok then
         State.Status = string.format("⚡ %s%s | Tokeny (%s/%s)", statusPrefix or "", fieldName, formatNum(pol), formatNum(cap))
         dashToFieldToken(tok, fPos, fSize)
@@ -1880,11 +2124,12 @@ local function farmOneCycleOnField(fieldName, statusPrefix)
         local rz = math.max(8, fSize.Z * 0.34)
         local standY = getFieldStandY(fPos, fSize)
         local orbitPt = Vector3.new(fPos.X + math.cos(t) * rx, standY, fPos.Z + math.sin(t) * rz)
+        orbitPt = pushPosSafeFromDanger(orbitPt, fPos, fSize, zones)
         State.Status = string.format("🌾 %s%s (%s/%s)", statusPrefix or "", fieldName, formatNum(pol), formatNum(cap))
         local prevT = os.clock()
         local stepEnd = prevT + 0.16
         while Active and isFarmingActive() and not State.ForceConvert and not BusyWithQuestAction and os.clock() < stepEnd do
-            if State.CollectTokens and findNearestFieldToken(fPos, fSize, root.Position) then break end
+            if State.CollectTokens and findNearestFieldToken(fPos, fSize, root.Position, zones) then break end
             local rNow = select(1, getCharParts())
             if not rNow then break end
             local now = os.clock()
@@ -1892,7 +2137,9 @@ local function farmOneCycleOnField(fieldName, statusPrefix)
             prevT = now
             local dVec = orbitPt - rNow.Position
             if dVec.Magnitude > 2 then
-                rNow.CFrame = CFrame.new(rNow.Position + dVec.Unit * math.min(dVec.Magnitude, 95 * dt))
+                local nxt = rNow.Position + dVec.Unit * math.min(dVec.Magnitude, 95 * dt)
+                nxt = pushPosSafeFromDanger(nxt, fPos, fSize, zones)
+                rNow.CFrame = CFrame.new(nxt)
                 zeroVel(rNow)
             end
             RunService.Heartbeat:Wait()
@@ -1900,47 +2147,572 @@ local function farmOneCycleOnField(fieldName, statusPrefix)
     end
 end
 
-local function executeMonsterTask(taskObj)
-    local mobName = taskObj.MonsterType or (taskObj.MonsterTypes and taskObj.MonsterTypes[1])
-    local spawners = findMonsterSpawners(mobName)
-    for _, sp in ipairs(spawners) do
-        if not (Active and State.AutoQuest) or BusyWithQuestAction then break end
-        if isMonsterSpawnerReady(sp) then
-            local terr = sp:FindFirstChild("Territory")
-            local targetPos = (terr and terr.Value and terr.Value:IsA("BasePart")) and terr.Value.Position or sp.Position
-            local terrName = terr and terr.Value and tostring(terr.Value) or nil
-            local fieldName = (terrName and getFieldBounds(terrName)) and terrName or getClosestFieldToPos(targetPos)
-            if fieldName then
-                State.SelectedField = fieldName
-            end
-            State.Status = string.format("⚔️ Szukam %s (%s)...", tostring(mobName), tostring(fieldName or sp.Name))
-            glideToPos(targetPos, 180, function() return not State.AutoQuest or BusyWithQuestAction end)
+local function getSubTaskTargetField(tObj, unlockedBees)
+    if tObj.Type == "Collect Pollen" or tObj.Type == "Collect Goo" then
+        return tObj.Zone or getFieldForColor(tObj.Color, unlockedBees)
+    elseif tObj.Type == "Collect Tokens" then
+        return tObj.Zone or getFieldForTokenTask(tObj.Token, unlockedBees)
+    elseif tObj.Type == "Pop Bubbles" then
+        return tObj.Zone or getFieldForColor("Blue", unlockedBees)
+    elseif tObj.Type == "Spawn Flames" then
+        return tObj.Zone or getFieldForColor("Red", unlockedBees)
+    end
+    return getFieldForColor(nil, unlockedBees)
+end
 
-            local beforeKills = 0
-            local st0 = fetchPlayerStatsSafe()
-            if st0 and st0.Totals and st0.Totals.Kills then
-                beforeKills = st0.Totals.Kills[mobName] or 0
-            end
-
-            local waitEnd = os.clock() + 8.0
-            local killed = false
-            while Active and State.AutoQuest and not State.ForceConvert and not BusyWithQuestAction and os.clock() < waitEnd do
-                farmOneCycleOnField(fieldName or State.SelectedField, "⚔️ " .. tostring(mobName) .. " | ")
-                local st1 = fetchPlayerStatsSafe()
-                if st1 and st1.Totals and st1.Totals.Kills and (st1.Totals.Kills[mobName] or 0) > beforeKills then
-                    killed = true
-                    break
-                end
-            end
-            if not killed then
-                SpawnerCooldowns[sp.Name] = os.clock() + 180
-            else
-                return true
-            end
-        end
+local function isSubTaskFieldLocked(tObj, unlockedBees)
+    if tObj.Zone and getFieldUnlockRequirement(tObj.Zone) > unlockedBees then
+        return true
     end
     return false
 end
+
+local function pickSubTaskForBear(quest, unlockedBees, stats)
+    local now = os.clock()
+
+    -- Keep doing current sub-task until finished (even if a mob cooldown ends mid-task!)
+    if ActiveSubTask and ActiveSubTask.bear == quest.bear and ActiveSubTask.questName == quest.name then
+        for _, ti in ipairs(quest.tasks) do
+            if ti.sig == ActiveSubTask.sig then
+                if ti.isDone then
+                    ActiveSubTask = nil
+                    break
+                end
+                ActiveSubTask.cur = ti.cur
+                ActiveSubTask.goal = ti.goal
+                ActiveSubTask.remaining = ti.remaining
+                ActiveSubTask.pct = ti.pct
+                if ti.task.Type == "Collect Goo" then
+                    if ti.cur > (ActiveSubTask.gooStartCur or 0) then
+                        ActiveSubTask.gooStartCur = ti.cur
+                        ActiveSubTask.gooCheckAt = now
+                    elseif (now - (ActiveSubTask.gooCheckAt or now)) >= 25.0 then
+                        GooStuckUntil[ti.sig] = now + 180.0
+                        ActiveSubTask = nil
+                        break
+                    end
+                elseif ti.task.Type == "Defeat Monsters" then
+                    local _, minCd = getMobBestReadyAndMinCd(ti.task.MonsterType, unlockedBees, stats)
+                    if minCd > 0 and not ActiveSubTask.waitingMobCd then
+                        ActiveSubTask = nil
+                        break
+                    end
+                end
+                return ActiveSubTask
+            end
+        end
+        ActiveSubTask = nil
+    end
+
+    -- Priority 1: Ready field mobs (no cooldown)
+    for _, ti in ipairs(quest.tasks) do
+        if not ti.isDone and ti.task.Type == "Defeat Monsters" then
+            local _, minCd = getMobBestReadyAndMinCd(ti.task.MonsterType, unlockedBees, stats)
+            if minCd <= 0 then
+                ActiveSubTask = {
+                    bear = quest.bear, questName = quest.name, sig = ti.sig, task = ti.task,
+                    cur = ti.cur, goal = ti.goal, remaining = ti.remaining, pct = ti.pct,
+                }
+                return ActiveSubTask
+            end
+        end
+    end
+
+    -- Priority 2: Field gathering tasks (specific field -> color -> any -> convert/honey -> tokens -> bubbles/flames -> goo)
+    local bestTi, bestRank = nil, 99
+    for _, ti in ipairs(quest.tasks) do
+        if not ti.isDone then
+            local tt = ti.task.Type
+            local rank = 99
+            if not isSubTaskFieldLocked(ti.task, unlockedBees) then
+                if tt == "Collect Pollen" and ti.task.Zone then rank = 1
+                elseif tt == "Collect Pollen" and ti.task.Color then rank = 2
+                elseif tt == "Collect Pollen" then rank = 3
+                elseif tt == "Convert Pollen" or tt == "Make Honey" then rank = 4
+                elseif tt == "Collect Tokens" then rank = 5
+                elseif tt == "Pop Bubbles" or tt == "Spawn Flames" then rank = 6
+                elseif tt == "Collect Goo" and (not GooStuckUntil[ti.sig] or now >= GooStuckUntil[ti.sig]) then rank = 7
+                end
+            end
+            if rank < bestRank then
+                bestRank = rank
+                bestTi = ti
+            end
+        end
+    end
+    if bestTi then
+        ActiveSubTask = {
+            bear = quest.bear, questName = quest.name, sig = bestTi.sig, task = bestTi.task,
+            cur = bestTi.cur, goal = bestTi.goal, remaining = bestTi.remaining, pct = bestTi.pct,
+            gooCheckAt = now, gooStartCur = bestTi.cur,
+        }
+        return ActiveSubTask
+    end
+
+    -- Priority 3: Mobs still on cooldown (nothing else automatable left)
+    local bestMobTi, shortestCd = nil, 999999
+    for _, ti in ipairs(quest.tasks) do
+        if not ti.isDone and ti.task.Type == "Defeat Monsters" then
+            local _, minCd = getMobBestReadyAndMinCd(ti.task.MonsterType, unlockedBees, stats)
+            if minCd < shortestCd then
+                shortestCd = minCd
+                bestMobTi = ti
+            end
+        end
+    end
+    if bestMobTi then
+        ActiveSubTask = {
+            bear = quest.bear, questName = quest.name, sig = bestMobTi.sig, task = bestMobTi.task,
+            cur = bestMobTi.cur, goal = bestMobTi.goal, remaining = bestMobTi.remaining, pct = bestMobTi.pct,
+            waitingMobCd = shortestCd,
+        }
+        return ActiveSubTask
+    end
+
+    -- Priority 4: Bosses or manual-only tasks left for last
+    for _, ti in ipairs(quest.tasks) do
+        if not ti.isDone then
+            return {
+                bear = quest.bear, questName = quest.name, sig = ti.sig, task = ti.task,
+                cur = ti.cur, goal = ti.goal, remaining = ti.remaining, pct = ti.pct,
+                isManual = true,
+            }
+        end
+    end
+    return nil
+end
+
+-- ============================================================================
+-- AUTO PLANTERS (HARVEST + 30S FIELD TOKENS + PLANT FROM ACTIVES / EGGS TAB)
+-- ============================================================================
+local PLANTER_TARGETS = {
+    { name = "Plastic Planter", eggKey = "PlasticPlanter", field = "Rose Field" },
+    { name = "Candy Planter",   eggKey = "CandyPlanter",   field = "Pineapple Patch" },
+}
+local PlanterRetryAt = {}
+
+local function findMyPlacedPlanter(planterName, fallbackField)
+    local folder = workspace:FindFirstChild("Planters")
+    if not folder then return nil end
+    local lowTarget = planterName:lower()
+    local fallbackCandidate = nil
+    local fPos = fallbackField and select(1, getFieldBounds(fallbackField)) or nil
+
+    for _, m in ipairs(folder:GetChildren()) do
+        if m:IsA("Model") and m.Name:lower() == lowTarget then
+            local bulb = m:FindFirstChild("PlanterBulb")
+            local pGui = (bulb and bulb:FindFirstChild("Planter Gui")) or m:FindFirstChild("Planter Gui", true)
+            local gpVal = (bulb and bulb:FindFirstChild("GrowthPercent")) or m:FindFirstChild("GrowthPercent", true)
+            local growth = (gpVal and gpVal:IsA("NumberValue")) and gpVal.Value or nil
+            local pos = (bulb and bulb:IsA("BasePart") and bulb.Position) or nil
+            if not pos then
+                local okP, cf = pcall(function() return m:GetPivot() end)
+                pos = (okP and cf) and cf.Position or nil
+            end
+            if pos then
+                if pGui then
+                    local lbl = pGui:FindFirstChildWhichIsA("TextLabel", true)
+                    if not growth and lbl then
+                        local pctNum = tonumber(tostring(lbl.Text):match("([%d%.]+)%%"))
+                        if pctNum then growth = pctNum / 100 end
+                    end
+                    return {
+                        name = planterName,
+                        model = m,
+                        pos = pos,
+                        growth = growth or 0,
+                        field = getClosestFieldToPos(pos),
+                    }
+                elseif fPos and (Vector2.new(pos.X - fPos.X, pos.Z - fPos.Z)).Magnitude < 95 then
+                    fallbackCandidate = {
+                        name = planterName,
+                        model = m,
+                        pos = pos,
+                        growth = growth or 0,
+                        field = fallbackField,
+                    }
+                end
+            end
+        end
+    end
+    return fallbackCandidate
+end
+
+local function inspectPlantersState(forceStats)
+    local stats = fetchPlayerStatsSafe(forceStats)
+    local eggs = (stats and type(stats.Eggs) == "table") and stats.Eggs or {}
+    local info = {}
+    local statusParts = {}
+
+    for _, t in ipairs(PLANTER_TARGETS) do
+        local inv = tonumber(eggs[t.eggKey]) or 0
+        local allowFallbackField = (inv == 0) and t.field or nil
+        local placed = findMyPlacedPlanter(t.name, allowFallbackField)
+        local needHarvest = false
+        local needPlant = false
+        local now = os.clock()
+        local onRetry = PlanterRetryAt[t.name] and now < PlanterRetryAt[t.name]
+
+        if placed and not onRetry then
+            if placed.growth >= 0.999 then
+                needHarvest = true
+            end
+        elseif inv > 0 and not placed and not onRetry then
+            needPlant = true
+        end
+
+        local shortName = t.name:gsub(" Planter", "")
+        if placed then
+            table.insert(statusParts, string.format("%s:%.0f%%", shortName, math.clamp(placed.growth * 100, 0, 100)))
+        elseif inv > 0 then
+            table.insert(statusParts, string.format("%s:EQ(%d)", shortName, inv))
+        else
+            table.insert(statusParts, string.format("%s:-", shortName))
+        end
+
+        table.insert(info, {
+            target = t,
+            inv = inv,
+            placed = placed,
+            needHarvest = needHarvest,
+            needPlant = needPlant,
+        })
+    end
+
+    if State.AutoPlanters then
+        State.PlanterStatus = table.concat(statusParts, " | ")
+    else
+        State.PlanterStatus = "Plantery: OFF"
+    end
+    return info
+end
+
+local function hasPendingPlanterWork(forceStats)
+    if not State.AutoPlanters then return false end
+    local list = inspectPlantersState(forceStats)
+    for _, item in ipairs(list) do
+        if item.needHarvest or item.needPlant then
+            return true, list
+        end
+    end
+    return false, list
+end
+
+local function confirmPlanterQuestionBox()
+    local sg = PG and PG:FindFirstChild("ScreenGui")
+    local qb = sg and sg:FindFirstChild("QuestionBox")
+    if not (qb and qb.Visible) then return false end
+
+    local yesBtn = nil
+    local leftMostBtn = nil
+    local leftMostX = 999999
+    for _, d in ipairs(qb:GetDescendants()) do
+        if d:IsA("GuiButton") and d.Visible then
+            local n = d.Name:lower()
+            local txt = ""
+            if d:IsA("TextButton") and #d.Text > 0 then txt = d.Text:lower() end
+            for _, c in ipairs(d:GetDescendants()) do
+                if c:IsA("TextLabel") and #c.Text > 0 then txt = txt .. " " .. c.Text:lower() end
+            end
+            if n:find("yes") or n:find("confirm") or txt:find("yes") or txt:find("confirm") then
+                yesBtn = d
+                break
+            end
+            if not n:find("no") and not n:find("cancel") and not n:find("close") and not txt:find("no") and not txt:find("cancel") then
+                local ax = 0
+                pcall(function() ax = d.AbsolutePosition.X end)
+                if ax < leftMostX then
+                    leftMostX = ax
+                    leftMostBtn = d
+                end
+            end
+        end
+    end
+
+    yesBtn = yesBtn or leftMostBtn
+    if yesBtn then
+        local prevEnabled = MainGuiRef and MainGuiRef.Enabled
+        if MainGuiRef then MainGuiRef.Enabled = false end
+        task.wait(0.03)
+        clickButtonSafe(yesBtn)
+        if MainGuiRef and prevEnabled ~= nil then MainGuiRef.Enabled = prevEnabled end
+        return true
+    end
+    return false
+end
+
+local function collectPlanterDrops(fieldName, durationSec)
+    local fPos, fSize = getFieldBounds(fieldName)
+    if not (fPos and fSize) then return end
+    local endT = os.clock() + (durationSec or 30.0)
+    State.SelectedField = fieldName
+    while Active and State.AutoPlanters and BusyWithPlanter and os.clock() < endT do
+        local root, hum = getCharParts()
+        if not (root and hum and hum.Health > 0) then break end
+        local zones = getActiveDangerZones()
+        local tok = select(1, findNearestFieldToken(fPos, fSize, root.Position, zones))
+        local remSec = math.max(1, math.ceil(endT - os.clock()))
+        if tok then
+            State.Status = string.format("🪴 Dropy z plantera (%s | %ds)...", fieldName, remSec)
+            dashToFieldToken(tok, fPos, fSize)
+        else
+            local standY = getFieldStandY(fPos, fSize)
+            local ang = os.clock() * 2.8
+            local rx = math.max(6, fSize.X * 0.25)
+            local rz = math.max(6, fSize.Z * 0.25)
+            local pt = Vector3.new(fPos.X + math.cos(ang) * rx, standY, fPos.Z + math.sin(ang) * rz)
+            pt = pushPosSafeFromDanger(pt, fPos, fSize, zones)
+            root.CFrame = CFrame.new(pt)
+            zeroVel(root)
+            State.Status = string.format("🪴 Szukam dropów z plantera (%s | %ds)...", fieldName, remSec)
+            task.wait(0.12)
+        end
+    end
+end
+
+local function harvestMyPlanter(item)
+    local placed = item.placed
+    if not placed then return false end
+    local fieldName = placed.field or item.target.field
+    local fPos, fSize = getFieldBounds(fieldName)
+    local standPos = placed.pos
+    if fPos and fSize then
+        standPos = Vector3.new(placed.pos.X, getFieldStandY(fPos, fSize), placed.pos.Z)
+    end
+
+    State.SelectedField = fieldName
+    State.Status = string.format("🪴 Lecę zebrać %s (%.1f%%)...", placed.name, placed.growth * 100)
+    if not glideToPos(standPos, 185, function() return not Active or not State.AutoPlanters end) then
+        return false
+    end
+    task.wait(0.45)
+
+    local sg = PG and PG:FindFirstChild("ScreenGui")
+    local qb = sg and sg:FindFirstChild("QuestionBox")
+
+    for attempt = 1, 3 do
+        if not placed.model.Parent then break end
+
+        -- Ensure we stand right at the planter center before pressing E
+        local root = select(1, getCharParts())
+        if root and (root.Position - standPos).Magnitude > 4 then
+            root.CFrame = CFrame.new(standPos)
+            zeroVel(root)
+            task.wait(0.15)
+        end
+
+        -- Trigger interaction ONLY if QuestionBox isn't already open
+        if not (qb and qb.Visible) then
+            local vis, txt, ab = getActivateButtonText()
+            if vis and ab and (txt:lower():find("harvest") or txt:lower():find("planter")) then
+                clickButtonSafe(ab)
+            elseif VirtualInputMgr then
+                pcall(function()
+                    VirtualInputMgr:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+                    task.wait(0.08)
+                    VirtualInputMgr:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+                end)
+            end
+            task.wait(0.4)
+        end
+
+        local qEnd = os.clock() + 1.1
+        while Active and os.clock() < qEnd do
+            if not placed.model.Parent then break end
+            if confirmPlanterQuestionBox() then
+                task.wait(0.6)
+                break
+            end
+            task.wait(0.1)
+        end
+
+        if placed.model.Parent and attempt == 3 and PlanterCollectEv then
+            pcall(function() PlanterCollectEv:FireServer(placed.name) end)
+            pcall(function() PlanterCollectEv:FireServer(placed.model) end)
+            task.wait(0.45)
+        end
+        if not placed.model.Parent then break end
+    end
+
+    if not placed.model.Parent then
+        State.Status = "🪴 Zebrano " .. placed.name .. "! Zbieram tokeny (30s)..."
+        collectPlanterDrops(fieldName, 30.0)
+        return true
+    end
+
+    State.Status = "❌ Nie udało się zebrać " .. placed.name .. " (sprawdź okno)"
+    PlanterRetryAt[placed.name] = os.clock() + 15.0
+    return false
+end
+
+local function plantViaEggsMenu(planterName)
+    local sg = PG and PG:FindFirstChild("ScreenGui")
+    local menus = sg and sg:FindFirstChild("Menus")
+    local ch = menus and menus:FindFirstChild("Children")
+    local eggsMenu = ch and ch:FindFirstChild("Eggs")
+    local tabs = menus and menus:FindFirstChild("ChildTabs")
+    local eggsTab = tabs and tabs:FindFirstChild("Eggs Tab")
+    if not (eggsMenu and eggsTab) then return false end
+
+    local tabBtn = eggsTab:IsA("GuiButton") and eggsTab or eggsTab:FindFirstChildWhichIsA("GuiButton", true)
+    if not tabBtn then return false end
+
+    local prevEnabled = MainGuiRef and MainGuiRef.Enabled
+    if MainGuiRef then MainGuiRef.Enabled = false end
+    GuiBusy = true
+
+    local wasOpen = isQuestsUiActuallyOpen(eggsMenu, menus)
+    if not wasOpen then
+        clickButtonSafe(tabBtn)
+        task.wait(0.35)
+    end
+
+    local clicked = false
+    for _, row in ipairs(eggsMenu:GetDescendants()) do
+        if row.Name == "EggRow" then
+            local tn = row:FindFirstChild("TypeName")
+            if tn and tn:IsA("TextLabel") and tn.Text == planterName then
+                local btn = row:FindFirstChildWhichIsA("GuiButton", true)
+                if btn then
+                    clickButtonSafe(btn)
+                    clicked = true
+                end
+                break
+            end
+        end
+    end
+    task.wait(0.45)
+
+    if not wasOpen and isQuestsUiActuallyOpen(eggsMenu, menus) then
+        clickButtonSafe(tabBtn)
+        task.wait(0.18)
+    end
+    GuiBusy = false
+    if MainGuiRef and prevEnabled ~= nil then MainGuiRef.Enabled = prevEnabled end
+    return clicked
+end
+
+local function plantPlanterOnField(target)
+    local fPos, fSize = getFieldBounds(target.field)
+    if not (fPos and fSize) then return false end
+
+    local standPos = Vector3.new(fPos.X, getFieldStandY(fPos, fSize), fPos.Z)
+    State.SelectedField = target.field
+    State.Status = string.format("🪴 Lecę postawić %s na %s...", target.name, target.field)
+    if not glideToPos(standPos, 185, function() return not Active or not State.AutoPlanters end) then
+        return false
+    end
+    task.wait(0.3)
+
+    if PlayerActivesEv then
+        pcall(function()
+            PlayerActivesEv:FireServer({ ["Name"] = target.name })
+        end)
+    end
+
+    local waitEnd = os.clock() + 1.4
+    while Active and os.clock() < waitEnd do
+        if findMyPlacedPlanter(target.name) then
+            State.Status = string.format("✅ Postawiono %s na %s!", target.name, target.field)
+            task.wait(0.35)
+            return true
+        end
+        task.wait(0.15)
+    end
+
+    -- Fallback: open Eggs tab and click planter row
+    if plantViaEggsMenu(target.name) then
+        local w2 = os.clock() + 1.4
+        while Active and os.clock() < w2 do
+            if findMyPlacedPlanter(target.name) then
+                State.Status = string.format("✅ Postawiono %s na %s!", target.name, target.field)
+                task.wait(0.35)
+                return true
+            end
+            task.wait(0.15)
+        end
+    end
+
+    PlanterRetryAt[target.name] = os.clock() + 25.0
+    return false
+end
+
+local function runPlantersCycle()
+    if BusyWithPlanter or not State.AutoPlanters then return end
+    local pending, list = hasPendingPlanterWork(true)
+    if not pending then
+        PlanterInterruptAt = 0
+        return
+    end
+
+    BusyWithPlanter = true
+    PlanterInterruptAt = 0
+    setCollectorActive(false)
+    local prevField = State.SelectedField
+
+    local okRun, errRun = pcall(function()
+        -- 1. Harvest ready planters (100%) & collect drops for 30s
+        local harvestedNames = {}
+        for _, item in ipairs(list) do
+            if not (Active and State.AutoPlanters) then break end
+            if item.needHarvest then
+                if harvestMyPlanter(item) then
+                    harvestedNames[item.target.name] = true
+                end
+            end
+        end
+
+        -- 2. Re-check inventory and replant Plastic -> Rose Field, Candy -> Pineapple Patch
+        local freshList = inspectPlantersState(true)
+        if freshList then
+            for _, item in ipairs(freshList) do
+                if not (Active and State.AutoPlanters) then break end
+                local t = item.target
+                if item.inv > 0 and not item.placed then
+                    if not (PlanterRetryAt[t.name] and os.clock() < PlanterRetryAt[t.name]) then
+                        plantPlanterOnField(t)
+                    end
+                elseif harvestedNames[t.name] and item.inv == 0 and not item.placed then
+                    -- Wait briefly if server takes a moment to return harvested planter to inventory
+                    task.wait(0.6)
+                    local recheck = inspectPlantersState(true)
+                    for _, r2 in ipairs(recheck) do
+                        if r2.target.name == t.name and r2.inv > 0 and not r2.placed then
+                            plantPlanterOnField(r2.target)
+                        end
+                    end
+                end
+            end
+        end
+        inspectPlantersState(true)
+    end)
+
+    if not okRun then
+        warn("[BSS Planters err]:", errRun)
+    end
+    State.SelectedField = prevField
+    BusyWithPlanter = false
+    setCharNoclip(false)
+end
+
+-- Monitor planter readiness during long actions (max 60s wait before interrupting)
+task.spawn(function()
+    while Active do
+        if State.AutoPlanters and not BusyWithPlanter then
+            local pending = hasPendingPlanterWork(false)
+            if pending then
+                if PlanterInterruptAt == 0 then
+                    PlanterInterruptAt = os.clock() + 60.0
+                end
+            else
+                PlanterInterruptAt = 0
+            end
+        else
+            PlanterInterruptAt = 0
+        end
+        task.wait(2.5)
+    end
+end)
 
 local LastWealthAttemptAt = 0
 local function collectWealthClockIfReady()
@@ -2012,137 +2784,297 @@ local function collectWealthClockIfReady()
     return okRun
 end
 
-task.spawn(function()
-    local lastQuestScan = 0
-    local lastNpcScan = 0
-    local lastWealthScan = 0
-    while Active do
-        local okTick, errTick = pcall(function()
-            -- 0. Priority: Wealth Clock (temporarily pauses other actions, then immediately resumes!)
-            if State.AutoWealthClock and not State.Converting and not State.ForceConvert and not BusyWithQuestAction and not (State.AutoClaimHive and not findMyHive()) and (os.clock() - lastWealthScan) >= 8.0 then
-                lastWealthScan = os.clock()
-                collectWealthClockIfReady()
+local function handleTurnInAndNextQuest(bearName)
+    ActiveSubTask = nil
+    BusyWithQuestAction = true
+    setCollectorActive(false)
+
+    State.QuestStatus = "🎁 Oddaję quest: " .. bearName .. "..."
+    State.Status = "🐻 Lecę do " .. bearName .. " (odbiór nagrody)..."
+    if triggerTalkAndSkipDialogue(bearName) then
+        State.QuestsDone = State.QuestsDone + 1
+    end
+    BusyWithQuestAction = false
+
+    -- Wealth Clock ONLY between quests when AutoQuest is ON
+    if State.AutoWealthClock then
+        collectWealthClockIfReady()
+    end
+
+    if not (Active and State.AutoQuest) then return end
+
+    BusyWithQuestAction = true
+    task.wait(0.6)
+    State.QuestStatus = "📋 Pobieram nowy quest: " .. bearName .. "..."
+    State.Status = "🐻 Rozmawiam z " .. bearName .. " (nowy quest)..."
+    triggerTalkAndSkipDialogue(bearName)
+    BusyWithQuestAction = false
+
+    local newQ = readBearQuest(bearName, true)
+    if newQ then
+        State.QuestsTaken = State.QuestsTaken + 1
+        NpcWaitUntil[bearName] = nil
+        State.QuestStatus = string.format("📜 %s: %s", bearName, newQ.name)
+    else
+        NpcWaitUntil[bearName] = os.clock() + 30.0
+        State.QuestStatus = string.format("⏳ %s: brak nowego questa / cooldown (30s)", bearName)
+    end
+end
+
+local function handleRequestNewQuest(bearName)
+    local now = os.clock()
+    if NpcWaitUntil[bearName] and now < NpcWaitUntil[bearName] then
+        local rem = math.max(1, math.ceil(NpcWaitUntil[bearName] - now))
+        State.QuestStatus = string.format("⏳ %s: brak questa / cooldown (%ds)", bearName, rem)
+        State.Status = State.QuestStatus
+        task.wait(0.8)
+        return
+    end
+
+    ActiveSubTask = nil
+    BusyWithQuestAction = true
+    setCollectorActive(false)
+    State.QuestStatus = "📋 Lecę po quest do " .. bearName .. "..."
+    State.Status = "🐻 Lecę do " .. bearName .. " (pobieram quest)..."
+    triggerTalkAndSkipDialogue(bearName)
+    BusyWithQuestAction = false
+
+    local newQ = readBearQuest(bearName, true)
+    if newQ then
+        State.QuestsTaken = State.QuestsTaken + 1
+        NpcWaitUntil[bearName] = nil
+        State.QuestStatus = string.format("📜 %s: %s", bearName, newQ.name)
+    else
+        NpcWaitUntil[bearName] = os.clock() + 30.0
+        State.QuestStatus = string.format("⏳ %s: brak questa / cooldown (30s)", bearName)
+    end
+end
+
+local function formatSubTaskLine(sub)
+    local t = sub.task
+    local name = t.Zone or t.MonsterType or (t.Color and (t.Color .. " Pollen")) or t.Type
+    if sub.goal and sub.goal > 1 then
+        return string.format("%s (%s/%s)", tostring(name), formatNum(sub.cur), formatNum(sub.goal))
+    end
+    return tostring(name)
+end
+
+local function findActiveSprout(unlockedBees)
+    local folder = workspace:FindFirstChild("Sprouts")
+    if not folder then return nil, nil end
+    local bestModel, bestField, bestDist = nil, nil, 999999
+    local root = select(1, getCharParts())
+    local myPos = root and root.Position or Vector3.zero
+    for _, sp in ipairs(folder:GetChildren()) do
+        if sp:IsA("Model") or sp:IsA("BasePart") then
+            local pos = nil
+            if sp:IsA("BasePart") then
+                pos = sp.Position
+            else
+                local okP, cf = pcall(function() return sp:GetPivot() end)
+                if okP and cf then pos = cf.Position end
             end
-
-            -- 1. Priority: Auto Collect Quest & Auto Get Quest checks (wait until hive claimed if AutoClaimHive ON)
-            if (State.AutoCollectQuest or State.AutoGetQuest) and not State.Converting and not State.ForceConvert and not (State.AutoClaimHive and not findMyHive()) and (os.clock() - lastNpcScan) >= 6.0 then
-                lastNpcScan = os.clock()
-                local stats = fetchPlayerStatsSafe()
-                if stats then
-                    local readyList = evaluateQuests(stats)
-                    local readyNpcSet = {}
-                    for _, rq in ipairs(readyList) do
-                        if rq.npc then readyNpcSet[rq.npc] = true end
-                    end
-
-                    local npcsW = workspace:FindFirstChild("NPCs")
-                    local now = os.clock()
-
-                    -- Auto Collect Quest: ONLY fly when NPC actually shows Alert (!) AND is marked Finish/Ready!
-                    if State.AutoCollectQuest and npcsW then
-                        for _, info in ipairs(QUEST_NPCS) do
-                            if not (Active and State.AutoCollectQuest) then break end
-                            local npcM = npcsW:FindFirstChild(info.name)
-                            local onCd = NpcVisitCooldown[info.name] and now < NpcVisitCooldown[info.name]
-                            local npcState = stats.NPCs and stats.NPCs[info.name]
-                            local isFinish = readyNpcSet[info.name] or (npcState and npcState.Phase == "Finish")
-                            if npcM and not onCd and getNpcAlertVisible(npcM) and isFinish then
-                                local matchQ = nil
-                                for _, rq in ipairs(readyList) do
-                                    if rq.npc == info.name then matchQ = rq; break end
-                                end
-                                interactWithNpc(info.name, "collect", matchQ and matchQ.name or nil, (matchQ and matchQ.pool) or info.pools[1])
-                                State.QuestsDone = State.QuestsDone + 1
-                                lastQuestScan = 0
-                            end
-                        end
-                    end
-
-                    -- Auto Get Quest: ONLY fly when NPC actually shows Alert (!) AND is NOT waiting for turn-in!
-                    if State.AutoGetQuest and npcsW then
-                        for _, info in ipairs(QUEST_NPCS) do
-                            if not (Active and State.AutoGetQuest) then break end
-                            local npcM = npcsW:FindFirstChild(info.name)
-                            local onCd = NpcVisitCooldown[info.name] and now < NpcVisitCooldown[info.name]
-                            local npcState = stats.NPCs and stats.NPCs[info.name]
-                            local isFinish = readyNpcSet[info.name] or (npcState and npcState.Phase == "Finish")
-                            if npcM and not onCd and getNpcAlertVisible(npcM) and not isFinish then
-                                interactWithNpc(info.name, "get", nil, info.pools[1])
-                                State.QuestsTaken = State.QuestsTaken + 1
-                                lastQuestScan = 0
-                            end
-                        end
+            if pos then
+                local fName = getClosestFieldToPos(pos)
+                if fName and getFieldUnlockRequirement(fName) <= unlockedBees then
+                    local d = (pos - myPos).Magnitude
+                    if d < bestDist then
+                        bestDist = d
+                        bestModel = sp
+                        bestField = fName
                     end
                 end
             end
+        end
+    end
+    return bestModel, bestField
+end
 
-            -- 2. Main Farm / Convert / Auto Quest loop (claim free hive FIRST after join!)
-            if not isFarmingActive() and not State.ForceConvert then
-                if State.AllTokens and not BusyWithQuestAction then
-                    local root, hum = getCharParts()
-                    if root and hum and hum.Health > 0 then
-                        local anyTok = select(1, findNearestAnyToken(root.Position, 150))
-                        if anyTok then
-                            State.Status = "🧲 All Tokens (szukam najbliższych)..."
-                            dashToAnyToken(anyTok)
+task.spawn(function()
+    local lastQuestScan = 0
+    local lastWealthScan = 0
+    local lastPlanterScan = 0
+    local cachedBearQuest = nil
+
+    while Active do
+        local okTick, errTick = pcall(function()
+            -- Priority 0: Claim hive first if enabled and player has no hive
+            if State.AutoClaimHive and (isAnyLoopActive()) and not findMyHive() then
+                local _, claimedPos = ensureClaimedHive()
+                if not claimedPos then
+                    State.Status = "⏳ Brak wolnego ula — czekam..."
+                    task.wait(2.0)
+                    return
+                end
+            end
+
+            local pol, cap = getCoreStats()
+            -- Priority 1: Convert at hive when backpack full (or forced)
+            if State.ForceConvert or ((isFarmingActive() or BusyWithSprout) and State.AutoConvert and cap > 0 and pol >= cap * 0.99) then
+                convertAtHive()
+                return
+            end
+
+            -- Priority 2: Auto Planters (runs sequentially; interrupts long actions after max 60s wait)
+            if State.AutoPlanters and not BusyWithPlanter and not BusyWithQuestAction and (PlanterInterruptAt > 0 or (os.clock() - lastPlanterScan) >= 4.0) then
+                lastPlanterScan = os.clock()
+                local needP = hasPendingPlanterWork(false)
+                if needP then
+                    runPlantersCycle()
+                    lastPlanterScan = os.clock()
+                    lastQuestScan = 0
+                    return
+                end
+            end
+
+            -- Priority 3: Auto Sprout (farm until sprout destroyed, then collect tokens for 60s)
+            if State.AutoSprout and not BusyWithPlanter and not BusyWithQuestAction then
+                local statsS = fetchPlayerStatsSafe()
+                local unlockedS = getUnlockedBeeCount(statsS)
+                if BusyWithSprout then
+                    if SproutState.model and not SproutState.model.Parent then
+                        SproutState.model = nil
+                        SproutState.lootUntil = os.clock() + 60.0
+                    end
+                    if SproutState.lootUntil > 0 then
+                        local rem = math.ceil(SproutState.lootUntil - os.clock())
+                        if rem <= 0 then
+                            BusyWithSprout = false
+                            SproutState.field = nil
+                            SproutState.lootUntil = 0
+                            State.SproutStatus = "Sprouty: Szukam..."
+                            State.SelectedField = State.SavedField or State.SelectedField
                         else
-                            task.wait(0.15)
+                            State.SproutStatus = string.format("🌱 Dropy: %s (%ds)", tostring(SproutState.field), rem)
+                            farmOneCycleOnField(SproutState.field, string.format("🌱 Dropy %ds | ", rem))
+                            return
+                        end
+                    elseif SproutState.model and SproutState.field then
+                        State.SproutStatus = "🌱 Biję: " .. tostring(SproutState.field)
+                        farmOneCycleOnField(SproutState.field, "🌱 SPROUT | ")
+                        return
+                    else
+                        BusyWithSprout = false
+                    end
+                else
+                    local spModel, spField = findActiveSprout(unlockedS)
+                    if spModel and spField then
+                        SproutState.model = spModel
+                        SproutState.field = spField
+                        SproutState.lootUntil = 0
+                        BusyWithSprout = true
+                        State.SproutStatus = "🌱 Biję: " .. tostring(spField)
+                        farmOneCycleOnField(spField, "🌱 SPROUT | ")
+                        return
+                    else
+                        State.SproutStatus = "Sprouty: Szukam..."
+                    end
+                end
+            elseif not State.AutoSprout then
+                if BusyWithSprout then
+                    BusyWithSprout = false
+                    SproutState.model = nil
+                    SproutState.field = nil
+                    SproutState.lootUntil = 0
+                end
+                State.SproutStatus = "Sprouty: OFF"
+            end
+
+            -- Priority 4: Wealth Clock outside AutoQuest (during AutoQuest it runs strictly between quests!)
+            if State.AutoWealthClock and not State.AutoQuest and not State.Converting and not State.ForceConvert and not BusyWithQuestAction and not BusyWithPlanter and not BusyWithSprout and (os.clock() - lastWealthScan) >= 8.0 then
+                lastWealthScan = os.clock()
+                collectWealthClockIfReady()
+                return
+            end
+
+            -- Priority 5: Auto Quest (ignores manual AutoFarm when ON)
+            if State.AutoQuest then
+                local bear = State.SelectedQuestBear or "Black Bear"
+                if (os.clock() - lastQuestScan) >= 1.8 or not cachedBearQuest or cachedBearQuest.bear ~= bear then
+                    lastQuestScan = os.clock()
+                    cachedBearQuest = readBearQuest(bear, false)
+                    if not cachedBearQuest and (not NpcWaitUntil[bear] or os.clock() >= NpcWaitUntil[bear]) then
+                        cachedBearQuest = readBearQuest(bear, true)
+                    end
+                end
+
+                if not cachedBearQuest then
+                    handleRequestNewQuest(bear)
+                    lastQuestScan = 0
+                elseif cachedBearQuest.allDone then
+                    handleTurnInAndNextQuest(bear)
+                    cachedBearQuest = nil
+                    lastQuestScan = 0
+                else
+                    local statsNow = fetchPlayerStatsSafe()
+                    local unlocked = getUnlockedBeeCount(statsNow)
+                    local sub = pickSubTaskForBear(cachedBearQuest, unlocked, statsNow)
+                    if not sub then
+                        task.wait(0.5)
+                    elseif sub.isManual then
+                        setCollectorActive(false)
+                        State.QuestStatus = string.format("⏸️ %s: %s\nRęcznie/Boss: %s",
+                            bear, cachedBearQuest.name, tostring(sub.task.Raw):sub(1, 56))
+                        State.Status = "⏸️ Zostały bossy/specjalne: " .. tostring(sub.task.MonsterType or sub.task.Type)
+                        task.wait(1.0)
+                    elseif sub.task.Type == "Defeat Monsters" then
+                        local mobName = sub.task.MonsterType
+                        local entry, minCd = getMobBestReadyAndMinCd(mobName, unlocked, statsNow)
+                        State.QuestStatus = string.format("📜 %s: %s\n⚔️ %s (%d/%d)",
+                            bear, cachedBearQuest.name, mobName, sub.cur, sub.goal)
+                        if minCd <= 0 and entry then
+                            huntMobEntry(mobName, entry, sub.remaining)
+                            ActiveSubTask = nil
+                            lastQuestScan = 0
+                        else
+                            local waitField = (entry and entry.fieldName) or getFieldForColor(nil, unlocked)
+                            local m = math.floor(minCd / 60)
+                            local s = math.floor(minCd % 60)
+                            State.QuestStatus = string.format("📜 %s: %s\n⏳ %s CD %dm %02ds",
+                                bear, cachedBearQuest.name, mobName, m, s)
+                            farmOneCycleOnField(waitField, string.format("⏳ %s %dm%02ds | ", mobName, m, s))
+                            if (os.clock() - lastQuestScan) >= 1.5 then
+                                ActiveSubTask = nil
+                            end
                         end
                     else
-                        task.wait(0.18)
+                        local targetField = getSubTaskTargetField(sub.task, unlocked)
+                        State.QuestStatus = string.format("📜 %s: %s\n▶ %s",
+                            bear, cachedBearQuest.name, formatSubTaskLine(sub))
+                        if sub.task.Type == "Convert Pollen" and pol >= cap * 0.65 and pol > 0 then
+                            State.ForceConvert = true
+                        else
+                            farmOneCycleOnField(targetField, "📜 ")
+                        end
+                    end
+                end
+            -- Priority 6: Auto Farm
+            elseif State.AutoFarm then
+                farmOneCycleOnField(State.SavedField or State.SelectedField, "")
+            -- Priority 7: Idle All Tokens
+            elseif State.AllTokens and not BusyWithQuestAction and not BusyWithPlanter then
+                local root, hum = getCharParts()
+                if root and hum and hum.Health > 0 then
+                    local anyTok = select(1, findNearestAnyToken(root.Position, 150))
+                    if anyTok then
+                        State.Status = "🧲 All Tokens (szukam najbliższych)..."
+                        dashToAnyToken(anyTok)
+                    else
+                        task.wait(0.15)
                     end
                 else
                     task.wait(0.18)
                 end
-            elseif State.AutoClaimHive and not findMyHive() then
-                local _, claimedPos = ensureClaimedHive()
-                if not claimedPos then
-                    State.Status = "⏳ Brak wolnego ula — czekam przed farmieniem..."
-                    task.wait(2.0)
-                end
             else
-                local pol, cap = getCoreStats()
-                if State.ForceConvert or (State.AutoConvert and cap > 0 and pol >= cap * 0.99) then
-                    convertAtHive()
-                elseif State.AutoQuest then
-                    if (os.clock() - lastQuestScan) >= 4.0 or not ActiveQuestTarget then
-                        lastQuestScan = os.clock()
-                        local stats = fetchPlayerStatsSafe()
-                        if stats then
-                            local _, best = evaluateQuests(stats)
-                            ActiveQuestTarget = best
-                            if best then
-                                State.QuestStatus = string.format("📜 %s (%.0f%% | ~%ds)",
-                                    best.name, best.avgPct * 100, math.floor(best.totalEstSec))
-                            else
-                                State.QuestStatus = "📜 Brak prostych questów (zbieram na najlepszym polu)"
-                            end
-                        end
-                    end
-
-                    if ActiveQuestTarget and ActiveQuestTarget.taskInfo then
-                        local tObj = ActiveQuestTarget.taskInfo.task
-                        if tObj.Type == "Defeat Monsters" then
-                            if not executeMonsterTask(tObj) then
-                                farmOneCycleOnField(State.SelectedField, "📜 ")
-                            end
-                        else
-                            local statsNow = fetchPlayerStatsSafe()
-                            local unlocked = statsNow and statsNow.UnlockedCells or 35
-                            local targetField = tObj.Zone or getFieldForColor(tObj.Color, unlocked)
-                            farmOneCycleOnField(targetField, "📜 ")
-                        end
-                    else
-                        farmOneCycleOnField(State.SelectedField, "")
-                    end
-                else
-                    farmOneCycleOnField(State.SelectedField, "")
-                end
+                task.wait(0.18)
             end
         end)
         if not okTick then
             warn("[BSS MainLoop err]:", errTick)
             BusyWithQuestAction = false
+            BusyWithPlanter = false
+            BusyWithSprout = false
+            GuiBusy = false
             State.Converting = false
             setCollectorActive(false)
             setCharNoclip(false)
@@ -2244,6 +3176,7 @@ gui.Name = "BSS_AutoFarmGui"
 gui.ResetOnSpawn = false
 gui.DisplayOrder = 999999
 gui.Parent = guiParent
+MainGuiRef = gui
 
 local Pill = Instance.new("TextButton")
 Pill.Size = UDim2.new(0, 88, 0, 30)
@@ -2261,7 +3194,7 @@ Pill.Parent = gui
 Instance.new("UICorner", Pill).CornerRadius = UDim.new(0, 15)
 
 local Main = Instance.new("Frame")
-Main.Size = UDim2.new(0, 356, 0, 428)
+Main.Size = UDim2.new(0, 356, 0, 492)
 Main.Position = UDim2.new(0, 16, 0, 56)
 Main.BackgroundColor3 = Color3.fromRGB(18, 20, 28)
 Main.BorderSizePixel = 0
@@ -2270,9 +3203,11 @@ Main.Draggable = true
 Main.ClipsDescendants = false
 Main.Parent = gui
 Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 10)
-local mainStroke = Instance.new("UIStroke", Main)
-mainStroke.Color = Color3.fromRGB(235, 180, 45)
-mainStroke.Thickness = 1.5
+do
+    local s = Instance.new("UIStroke", Main)
+    s.Color = Color3.fromRGB(235, 180, 45)
+    s.Thickness = 1.5
+end
 
 local MainScale = Instance.new("UIScale", Main)
 local function updateScale()
@@ -2280,8 +3215,8 @@ local function updateScale()
     if not cam then return end
     local vp = cam.ViewportSize
     local vy, vx = vp.Y, vp.X
-    if vy > 0 and vy < 560 then
-        MainScale.Scale = math.clamp((vy - 34) / 445, 0.48, 0.94)
+    if vy > 0 and vy < 620 then
+        MainScale.Scale = math.clamp((vy - 34) / 510, 0.45, 0.94)
     elseif vx > 0 and vx < 420 then
         MainScale.Scale = math.clamp((vx - 20) / 370, 0.58, 0.94)
     else
@@ -2362,8 +3297,7 @@ Instance.new("UICorner", StatusBox).CornerRadius = UDim.new(0, 6)
 
 local DrawerBtn = makeBtn(Main, "🗺️ Kraina: Pine Tree Forest  ▼", UDim2.new(0, 10, 0, 90), UDim2.new(1, -20, 0, 28), Color3.fromRGB(45, 75, 125))
 DrawerBtn.TextXAlignment = Enum.TextXAlignment.Left
-local dPad = Instance.new("UIPadding", DrawerBtn)
-dPad.PaddingLeft = UDim.new(0, 8)
+Instance.new("UIPadding", DrawerBtn).PaddingLeft = UDim.new(0, 8)
 
 local DrawerFrame = Instance.new("ScrollingFrame")
 DrawerFrame.Size = UDim2.new(1, -20, 0, 200)
@@ -2377,9 +3311,11 @@ DrawerFrame.Active = true
 DrawerFrame.ZIndex = 10
 DrawerFrame.Parent = Main
 Instance.new("UICorner", DrawerFrame).CornerRadius = UDim.new(0, 8)
-local dStroke = Instance.new("UIStroke", DrawerFrame)
-dStroke.Color = Color3.fromRGB(90, 145, 225)
-dStroke.Thickness = 1.2
+do
+    local s = Instance.new("UIStroke", DrawerFrame)
+    s.Color = Color3.fromRGB(90, 145, 225)
+    s.Thickness = 1.2
+end
 
 local FieldBtns = {}
 for i, f in ipairs(FIELDS) do
@@ -2395,10 +3331,10 @@ local ConvBtn    = makeBtn(Main, "🍯 AUTO CONVERT: ON",       UDim2.new(0, 10,
 local TokBtn     = makeBtn(Main, "🪙 TOKENY: ON",             UDim2.new(0.5, 4, 0, 162), UDim2.new(0.5, -14, 0, 26), Color3.fromRGB(45, 115, 155))
 local NowConvBtn = makeBtn(Main, "🏠 KONWERTUJ TERAZ W ULU",    UDim2.new(0, 10, 0, 194), UDim2.new(1, -20, 0, 26), Color3.fromRGB(115, 75, 155))
 
--- Quest Section (3 options, ALL OFF by default)
+-- Quest Section (Bear selector drawer + Auto Quest toggle)
 local QuestLbl = Instance.new("TextLabel")
-QuestLbl.Size = UDim2.new(1, -20, 0, 26)
-QuestLbl.Position = UDim2.new(0, 10, 0, 228)
+QuestLbl.Size = UDim2.new(1, -20, 0, 36)
+QuestLbl.Position = UDim2.new(0, 10, 0, 226)
 QuestLbl.Text = State.QuestStatus
 QuestLbl.TextColor3 = Color3.fromRGB(170, 230, 255)
 QuestLbl.TextSize = 10
@@ -2409,15 +3345,72 @@ QuestLbl.BorderSizePixel = 0
 QuestLbl.Parent = Main
 Instance.new("UICorner", QuestLbl).CornerRadius = UDim.new(0, 6)
 
-local QuestBtn        = makeBtn(Main, "📜 AUTO QUEST (NAJŁATWIEJSZY): OFF", UDim2.new(0, 10, 0, 260), UDim2.new(1, -20, 0, 32), Color3.fromRGB(65, 70, 85))
-local CollectQuestBtn = makeBtn(Main, "🎁 AUTO COLLECT: OFF",                UDim2.new(0, 10, 0, 298), UDim2.new(0.5, -14, 0, 28), Color3.fromRGB(65, 70, 85))
-local GetQuestBtn     = makeBtn(Main, "📋 AUTO GET QUEST: OFF",              UDim2.new(0.5, 4, 0, 298), UDim2.new(0.5, -14, 0, 28), Color3.fromRGB(65, 70, 85))
-CollectQuestBtn.TextSize = 10; GetQuestBtn.TextSize = 10
-local AttachBtn       = makeBtn(Main, "🔄 AUTO ATTACH: ON",    UDim2.new(0, 10, 0, 332), UDim2.new(0.5, -14, 0, 26), Color3.fromRGB(40, 125, 115))
-local ClaimHiveBtn    = makeBtn(Main, "🏠 CLAIM HIVE: ON",     UDim2.new(0.5, 4, 0, 332), UDim2.new(0.5, -14, 0, 26), Color3.fromRGB(50, 130, 85))
-local AllTokensBtn    = makeBtn(Main, "🧲 ALL TOKENS: OFF",    UDim2.new(0, 10, 0, 364), UDim2.new(0.5, -14, 0, 26), Color3.fromRGB(65, 70, 85))
-local WealthClockBtn  = makeBtn(Main, "⏰ WEALTH CLOCK: OFF",  UDim2.new(0.5, 4, 0, 364), UDim2.new(0.5, -14, 0, 26), Color3.fromRGB(65, 70, 85))
-AttachBtn.TextSize = 10; ClaimHiveBtn.TextSize = 10; AllTokensBtn.TextSize = 10; WealthClockBtn.TextSize = 10
+local BearDrawerBtn = makeBtn(Main, "🐻 Miś: Black Bear  ▼", UDim2.new(0, 10, 0, 266), UDim2.new(1, -20, 0, 26), Color3.fromRGB(115, 78, 42))
+BearDrawerBtn.TextXAlignment = Enum.TextXAlignment.Left
+Instance.new("UIPadding", BearDrawerBtn).PaddingLeft = UDim.new(0, 8)
+
+local BearDrawerFrame = Instance.new("ScrollingFrame")
+BearDrawerFrame.Size = UDim2.new(1, -20, 0, 172)
+BearDrawerFrame.Position = UDim2.new(0, 10, 0, 294)
+BearDrawerFrame.BackgroundColor3 = Color3.fromRGB(24, 24, 34)
+BearDrawerFrame.BorderSizePixel = 0
+BearDrawerFrame.ScrollBarThickness = 5
+BearDrawerFrame.CanvasSize = UDim2.new(0, 0, 0, #QUEST_BEARS * 28 + 8)
+BearDrawerFrame.Visible = false
+BearDrawerFrame.Active = true
+BearDrawerFrame.ZIndex = 12
+BearDrawerFrame.Parent = Main
+Instance.new("UICorner", BearDrawerFrame).CornerRadius = UDim.new(0, 8)
+do
+    local s = Instance.new("UIStroke", BearDrawerFrame)
+    s.Color = Color3.fromRGB(235, 165, 65)
+    s.Thickness = 1.2
+end
+
+local BearBtns = {}
+for i, bInfo in ipairs(QUEST_BEARS) do
+    local b = makeBtn(BearDrawerFrame, string.format("  [%s] %s (%s)", bInfo.tag, bInfo.name, bInfo.note),
+        UDim2.new(0, 6, 0, 4 + (i - 1) * 28), UDim2.new(1, -16, 0, 24), Color3.fromRGB(40, 44, 58))
+    b.TextSize = 10
+    b.TextXAlignment = Enum.TextXAlignment.Left
+    b.ZIndex = 13
+    BearBtns[bInfo.name] = { btn = b, tag = bInfo.tag, note = bInfo.note }
+end
+
+local QuestBtn       = makeBtn(Main, "📜 AUTO QUEST: OFF",  UDim2.new(0, 10, 0, 296), UDim2.new(1, -20, 0, 32), Color3.fromRGB(65, 70, 85))
+local AttachBtn      = makeBtn(Main, "🔄 AUTO ATTACH: ON",  UDim2.new(0, 10, 0, 334), UDim2.new(0.5, -14, 0, 26), Color3.fromRGB(40, 125, 115))
+local ClaimHiveBtn   = makeBtn(Main, "🏠 CLAIM HIVE: ON",   UDim2.new(0.5, 4, 0, 334), UDim2.new(0.5, -14, 0, 26), Color3.fromRGB(50, 130, 85))
+local AllTokensBtn   = makeBtn(Main, "🧲 ALL TOKENS: OFF",  UDim2.new(0, 10, 0, 366), UDim2.new(0.5, -14, 0, 26), Color3.fromRGB(65, 70, 85))
+local WealthClockBtn = makeBtn(Main, "⏰ WEALTH CLOCK: OFF", UDim2.new(0.5, 4, 0, 366), UDim2.new(0.5, -14, 0, 26), Color3.fromRGB(65, 70, 85))
+local PlantersBtn    = makeBtn(Main, "🪴 PLANTERS: ON",     UDim2.new(0, 10, 0, 398), UDim2.new(0.5, -14, 0, 26), Color3.fromRGB(55, 145, 75))
+local SproutBtn      = makeBtn(Main, "🌱 AUTO SPROUT: OFF", UDim2.new(0, 10, 0, 430), UDim2.new(0.5, -14, 0, 26), Color3.fromRGB(65, 70, 85))
+AttachBtn.TextSize = 10; ClaimHiveBtn.TextSize = 10; AllTokensBtn.TextSize = 10; WealthClockBtn.TextSize = 10; PlantersBtn.TextSize = 10; SproutBtn.TextSize = 10
+
+local PlanterLbl = Instance.new("TextLabel")
+PlanterLbl.Size = UDim2.new(0.5, -14, 0, 26)
+PlanterLbl.Position = UDim2.new(0.5, 4, 0, 398)
+PlanterLbl.Text = State.PlanterStatus
+PlanterLbl.TextColor3 = Color3.fromRGB(165, 240, 175)
+PlanterLbl.TextSize = 9
+PlanterLbl.Font = Enum.Font.GothamBold
+PlanterLbl.TextWrapped = true
+PlanterLbl.BackgroundColor3 = Color3.fromRGB(24, 30, 38)
+PlanterLbl.BorderSizePixel = 0
+PlanterLbl.Parent = Main
+Instance.new("UICorner", PlanterLbl).CornerRadius = UDim.new(0, 6)
+
+local SproutLbl = Instance.new("TextLabel")
+SproutLbl.Size = UDim2.new(0.5, -14, 0, 26)
+SproutLbl.Position = UDim2.new(0.5, 4, 0, 430)
+SproutLbl.Text = State.SproutStatus
+SproutLbl.TextColor3 = Color3.fromRGB(150, 245, 195)
+SproutLbl.TextSize = 9
+SproutLbl.Font = Enum.Font.GothamBold
+SproutLbl.TextWrapped = true
+SproutLbl.BackgroundColor3 = Color3.fromRGB(24, 30, 38)
+SproutLbl.BorderSizePixel = 0
+SproutLbl.Parent = Main
+Instance.new("UICorner", SproutLbl).CornerRadius = UDim.new(0, 6)
 
 local Footer = Instance.new("TextLabel")
 Footer.Size = UDim2.new(1, -20, 0, 18)
@@ -2436,6 +3429,8 @@ local function refreshUI()
         formatNum(pol), formatNum(cap), pct, formatNum(hon), State.QuestsDone)
     StatusBox.Text = State.Status
     QuestLbl.Text = State.QuestStatus
+    PlanterLbl.Text = State.PlanterStatus
+    SproutLbl.Text = State.SproutStatus
 
     DrawerBtn.Text = string.format("🗺️ Kraina: %s  %s", State.SelectedField, State.DrawerOpen and "▲" or "▼")
     DrawerFrame.Visible = State.DrawerOpen
@@ -2444,6 +3439,14 @@ local function refreshUI()
         local sel = (State.SelectedField == name)
         info.btn.Text = string.format(" %s [%s] %s", sel and "▶" or " ", info.tag, name)
         info.btn.BackgroundColor3 = sel and Color3.fromRGB(50, 130, 85) or Color3.fromRGB(38, 44, 58)
+    end
+
+    BearDrawerBtn.Text = string.format("🐻 Miś: %s  %s", State.SelectedQuestBear, State.BearDrawerOpen and "▲" or "▼")
+    BearDrawerFrame.Visible = State.BearDrawerOpen
+    for name, info in pairs(BearBtns) do
+        local sel = (State.SelectedQuestBear == name)
+        info.btn.Text = string.format(" %s [%s] %s (%s)", sel and "▶" or " ", info.tag, name, info.note)
+        info.btn.BackgroundColor3 = sel and Color3.fromRGB(155, 105, 42) or Color3.fromRGB(40, 44, 58)
     end
 
     FarmBtn.Text = State.AutoFarm and "⏸️ AUTO FARM: ON" or "🌾 AUTO FARM: OFF"
@@ -2455,14 +3458,8 @@ local function refreshUI()
     TokBtn.Text = State.CollectTokens and "🪙 TOKENY: ON" or "🪙 TOKENY: OFF"
     TokBtn.BackgroundColor3 = State.CollectTokens and Color3.fromRGB(45, 115, 155) or Color3.fromRGB(65, 70, 85)
 
-    QuestBtn.Text = State.AutoQuest and "📜 AUTO QUEST: ON" or "📜 AUTO QUEST (NAJŁATWIEJSZY): OFF"
+    QuestBtn.Text = State.AutoQuest and ("📜 AUTO QUEST (" .. State.SelectedQuestBear .. "): ON") or "📜 AUTO QUEST: OFF"
     QuestBtn.BackgroundColor3 = State.AutoQuest and Color3.fromRGB(45, 130, 185) or Color3.fromRGB(65, 70, 85)
-
-    CollectQuestBtn.Text = State.AutoCollectQuest and "🎁 AUTO COLLECT: ON" or "🎁 AUTO COLLECT: OFF"
-    CollectQuestBtn.BackgroundColor3 = State.AutoCollectQuest and Color3.fromRGB(45, 140, 85) or Color3.fromRGB(65, 70, 85)
-
-    GetQuestBtn.Text = State.AutoGetQuest and "📋 AUTO GET QUEST: ON" or "📋 AUTO GET QUEST: OFF"
-    GetQuestBtn.BackgroundColor3 = State.AutoGetQuest and Color3.fromRGB(125, 85, 175) or Color3.fromRGB(65, 70, 85)
 
     AttachBtn.Text = State.AutoAttach and "🔄 AUTO ATTACH: ON" or "🔄 AUTO ATTACH: OFF"
     AttachBtn.BackgroundColor3 = State.AutoAttach and Color3.fromRGB(40, 125, 115) or Color3.fromRGB(65, 70, 85)
@@ -2475,6 +3472,12 @@ local function refreshUI()
 
     WealthClockBtn.Text = State.AutoWealthClock and "⏰ WEALTH CLOCK: ON" or "⏰ WEALTH CLOCK: OFF"
     WealthClockBtn.BackgroundColor3 = State.AutoWealthClock and Color3.fromRGB(155, 130, 35) or Color3.fromRGB(65, 70, 85)
+
+    PlantersBtn.Text = State.AutoPlanters and "🪴 PLANTERS: ON" or "🪴 PLANTERS: OFF"
+    PlantersBtn.BackgroundColor3 = State.AutoPlanters and Color3.fromRGB(55, 145, 75) or Color3.fromRGB(65, 70, 85)
+
+    SproutBtn.Text = State.AutoSprout and "🌱 AUTO SPROUT: ON" or "🌱 AUTO SPROUT: OFF"
+    SproutBtn.BackgroundColor3 = State.AutoSprout and Color3.fromRGB(45, 160, 105) or Color3.fromRGB(65, 70, 85)
 end
 
 local function shutdownAll()
@@ -2482,9 +3485,12 @@ local function shutdownAll()
     Active = false
     State.AutoFarm = false
     State.AutoQuest = false
-    State.AutoCollectQuest = false
-    State.AutoGetQuest = false
+    State.AutoPlanters = false
+    State.AutoSprout = false
     State.ForceConvert = false
+    BusyWithPlanter = false
+    BusyWithSprout = false
+    GuiBusy = false
     setCollectorActive(false)
     setCharNoclip(false)
     for _, c in ipairs(Conns) do pcall(function() c:Disconnect() end) end
@@ -2500,6 +3506,7 @@ CloseBtn.MouseButton1Click:Connect(shutdownAll)
 
 DrawerBtn.MouseButton1Click:Connect(function()
     State.DrawerOpen = not State.DrawerOpen
+    if State.DrawerOpen then State.BearDrawerOpen = false end
     refreshUI()
 end)
 
@@ -2509,6 +3516,24 @@ for name, info in pairs(FieldBtns) do
         State.SelectedField = name
         State.DrawerOpen = false
         State.Status = "🗺️ Wybrano krainę: " .. name
+        saveConfig(true)
+        refreshUI()
+    end)
+end
+
+BearDrawerBtn.MouseButton1Click:Connect(function()
+    State.BearDrawerOpen = not State.BearDrawerOpen
+    if State.BearDrawerOpen then State.DrawerOpen = false end
+    refreshUI()
+end)
+
+for name, info in pairs(BearBtns) do
+    info.btn.MouseButton1Click:Connect(function()
+        State.SelectedQuestBear = name
+        State.BearDrawerOpen = false
+        ActiveSubTask = nil
+        NpcWaitUntil[name] = nil
+        State.QuestStatus = "🐻 Wybrano misia: " .. name
         saveConfig(true)
         refreshUI()
     end)
@@ -2542,25 +3567,15 @@ end)
 
 QuestBtn.MouseButton1Click:Connect(function()
     State.AutoQuest = not State.AutoQuest
-    ActiveQuestTarget = nil
+    ActiveSubTask = nil
+    NpcWaitUntil[State.SelectedQuestBear] = nil
     if State.AutoQuest then
-        State.QuestStatus = "📜 Skanuję questy i szukam najłatwiejszego..."
+        State.QuestStatus = "📜 Skanuję questy: " .. State.SelectedQuestBear .. "..."
     else
         setCharNoclip(false)
+        State.SelectedField = State.SavedField or State.SelectedField
         State.QuestStatus = "📜 Auto Quest wyłączony."
     end
-    saveConfig(true)
-    refreshUI()
-end)
-
-CollectQuestBtn.MouseButton1Click:Connect(function()
-    State.AutoCollectQuest = not State.AutoCollectQuest
-    saveConfig(true)
-    refreshUI()
-end)
-
-GetQuestBtn.MouseButton1Click:Connect(function()
-    State.AutoGetQuest = not State.AutoGetQuest
     saveConfig(true)
     refreshUI()
 end)
@@ -2587,6 +3602,49 @@ WealthClockBtn.MouseButton1Click:Connect(function()
     State.AutoWealthClock = not State.AutoWealthClock
     saveConfig(true)
     refreshUI()
+end)
+
+PlantersBtn.MouseButton1Click:Connect(function()
+    State.AutoPlanters = not State.AutoPlanters
+    table.clear(PlanterRetryAt)
+    PlanterInterruptAt = 0
+    if State.AutoPlanters then
+        State.PlanterStatus = "Skanuję plantery (100%)..."
+    else
+        State.PlanterStatus = "Plantery: OFF"
+    end
+    saveConfig(true)
+    refreshUI()
+end)
+
+SproutBtn.MouseButton1Click:Connect(function()
+    State.AutoSprout = not State.AutoSprout
+    if not State.AutoSprout then
+        BusyWithSprout = false
+        SproutState.model = nil
+        SproutState.field = nil
+        SproutState.lootUntil = 0
+        State.SproutStatus = "Sprouty: OFF"
+    else
+        State.SproutStatus = "Sprouty: Szukam..."
+    end
+    saveConfig(true)
+    refreshUI()
+end)
+
+-- First 10s after execute/rejoin: verify every 0.5s that AutoFarm is enabled; afterwards leave it alone
+task.spawn(function()
+    local checkEnd = os.clock() + 10.0
+    while Active and os.clock() < checkEnd do
+        if not State.AutoFarm then
+            State.AutoFarm = true
+            State.SelectedField = State.SavedField or State.SelectedField
+            State.Status = "▶️ Auto-Start (10s): Auto Farm -> " .. State.SelectedField
+            saveConfig(true)
+            pcall(refreshUI)
+        end
+        task.wait(0.5)
+    end
 end)
 
 -- If joined without a hive and AutoClaimHive is ON (even before toggling farm), claim a free hive automatically
