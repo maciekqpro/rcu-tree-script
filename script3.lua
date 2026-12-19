@@ -46,6 +46,54 @@ local function addConn(c)
     return c
 end
 
+local Theme = {
+    _ts = game:GetService("TweenService"),
+    -- Palette (Dark Violet-Black Glassmorphism)
+    BgStart        = Color3.fromRGB(11, 10, 16),    -- #0B0A10
+    BgMid          = Color3.fromRGB(20, 15, 36),    -- #140F24
+    BgEnd          = Color3.fromRGB(30, 20, 56),    -- #1E1438
+    GlowViolet     = Color3.fromRGB(109, 74, 255),  -- #6D4AFF
+    GlowMagenta    = Color3.fromRGB(91, 33, 94),    -- #5B215E
+    GlassCard      = Color3.fromRGB(22, 19, 33),    -- #161321
+    GlassTopBar    = Color3.fromRGB(18, 15, 30),    -- #120F1E
+    GlassDrawer    = Color3.fromRGB(20, 17, 32),    -- #141120
+    GlassStatus    = Color3.fromRGB(28, 24, 44),    -- #1C182C
+    CardStroke     = Color3.fromRGB(167, 139, 250), -- #A78BFA
+    BtnBase        = Color3.fromRGB(42, 35, 66),    -- #2A2342
+    BtnHover       = Color3.fromRGB(58, 49, 90),    -- #3A315A
+    AccentViolet   = Color3.fromRGB(139, 92, 246),  -- #8B5CF6
+    AccentHover    = Color3.fromRGB(154, 112, 250), -- #9A70FA
+    StatusMint     = Color3.fromRGB(52, 211, 153),  -- #34D399
+    StatusMintDark = Color3.fromRGB(22, 54, 46),    -- #16362E
+    StatusAmber    = Color3.fromRGB(251, 191, 36),  -- #FBBF24
+    StatusDanger   = Color3.fromRGB(220, 58, 68),   -- #DC3A44
+    StatusRose     = Color3.fromRGB(244, 114, 182), -- #F472B6
+    TextPrimary    = Color3.fromRGB(255, 255, 255), -- #FFFFFF
+    TextMuted      = Color3.fromRGB(180, 174, 201), -- #B4AEC9
+    -- Transparencies
+    WindowTrans    = 0.06,
+    CardTrans      = 0.28,
+    CardAltTrans   = 0.32,
+    TopBarTrans    = 0.16,
+    DrawerTrans    = 0.05,
+    PillTrans      = 0.16,
+    StrokeTrans    = 0.68,
+    BtnStrokeTrans = 0.65,
+    BtnTrans       = 0.10,
+    -- Corners & Spacing
+    RadiusWindow   = 16,
+    RadiusCard     = 14,
+    RadiusControl  = 9,
+    RadiusPill     = 15,
+    CardGap        = 12,
+    CardPad        = 12,
+    -- Tween Timings
+    TweenFast      = 0.16,
+    TweenMed       = 0.22,
+    TweenStyle     = Enum.EasingStyle.Quad,
+    TweenDir       = Enum.EasingDirection.Out,
+}
+
 -- All 17 main-map FlowerZones ordered cleanly by area/tier
 local FIELDS = {
     { name = "Sunflower Field",    tag = "0🐝"  },
@@ -132,6 +180,7 @@ State._bloomColors = {
 }
 State._bloom = { busy = false, mode = "global", model = nil, field = nil, pos = nil, sweepPos = nil, sweepUntil = 0 }
 State._bloomUI = {}
+State._ui = { btnMeta = {}, tabs = {}, pages = {} }
 State._planterCache = { owned = {}, foreign = {} }
 State._perf = {
     tab = "farm",
@@ -4358,7 +4407,7 @@ pcall(function()
 end)
 
 -- ============================================================================
--- GUI WITH FIELD DRAWER + AUTO FARM + AUTO CONVERT + 3 QUEST OPTIONS (ALL OFF)
+-- GUI: DARK VIOLET-BLACK GLASSMORPHISM BENTO GRID (100% ORIGINAL LOGIC)
 -- ============================================================================
 local guiParent = nil
 pcall(function() if type(gethui) == "function" then guiParent = gethui() end end)
@@ -4378,35 +4427,176 @@ gui.DisplayOrder = 999999
 gui.Parent = guiParent
 MainGuiRef = gui
 
+State._ui = {
+    btnMeta = {},
+    pages = {},
+    tabBtns = {},
+    tabNames = { "farm", "world", "perf" },
+    tabActive = nil,
+    targetScale = 1,
+    minimizing = false,
+}
+
+State._ui.tween = function(obj, dur, props)
+    if not (obj and obj.Parent and Theme._ts) then return nil end
+    local ok, tw = pcall(function()
+        local t = Theme._ts:Create(obj, TweenInfo.new(dur or Theme.TweenFast, Theme.TweenStyle, Theme.TweenDir), props)
+        t:Play()
+        return t
+    end)
+    return ok and tw or nil
+end
+
+State._ui.registerBtn = function(btn, bgCol, hoverCol, strokeCol)
+    local st = btn:FindFirstChildOfClass("UIStroke")
+    if not st then
+        st = Instance.new("UIStroke", btn)
+        st.Thickness = 1
+        st.Color = strokeCol or Theme.CardStroke
+        st.Transparency = Theme.BtnStrokeTrans
+    end
+    local meta = {
+        base = bgCol,
+        hover = hoverCol or Theme.BtnHover,
+        stroke = st,
+        baseStrokeTrans = st.Transparency,
+        hovered = false,
+        stateKey = nil,
+    }
+    State._ui.btnMeta[btn] = meta
+    addConn(btn.MouseEnter:Connect(function()
+        meta.hovered = true
+        State._ui.tween(btn, Theme.TweenFast, { BackgroundColor3 = meta.hover })
+        if meta.stroke then
+            State._ui.tween(meta.stroke, Theme.TweenFast, { Transparency = math.max(0.15, meta.baseStrokeTrans - 0.35) })
+        end
+    end))
+    addConn(btn.MouseLeave:Connect(function()
+        meta.hovered = false
+        State._ui.tween(btn, Theme.TweenFast, { BackgroundColor3 = meta.base })
+        if meta.stroke then
+            State._ui.tween(meta.stroke, Theme.TweenFast, { Transparency = meta.baseStrokeTrans })
+        end
+    end))
+    return meta
+end
+
+State._ui.setBtnTheme = function(btn, key, baseCol, hoverCol, strokeCol, strokeTrans)
+    local meta = State._ui.btnMeta[btn]
+    if not meta then
+        meta = State._ui.registerBtn(btn, baseCol, hoverCol, strokeCol)
+    end
+    if meta.stateKey == key then return end
+    meta.stateKey = key
+    meta.base = baseCol
+    meta.hover = hoverCol
+    meta.baseStrokeTrans = strokeTrans or Theme.BtnStrokeTrans
+    local targetBg = meta.hovered and hoverCol or baseCol
+    State._ui.tween(btn, Theme.TweenMed, { BackgroundColor3 = targetBg })
+    if meta.stroke then
+        local targetTr = meta.hovered and math.max(0.15, meta.baseStrokeTrans - 0.35) or meta.baseStrokeTrans
+        State._ui.tween(meta.stroke, Theme.TweenMed, {
+            Color = strokeCol or Theme.CardStroke,
+            Transparency = targetTr,
+        })
+    end
+end
+
 local Pill = Instance.new("TextButton")
-Pill.Size = UDim2.new(0, 88, 0, 30)
-Pill.Position = UDim2.new(0, 12, 0, 68)
-Pill.Text = "🐝 BSS"
-Pill.TextColor3 = Color3.fromRGB(255, 220, 85)
+Pill.Size = UDim2.new(0, 108, 0, 34)
+Pill.Position = UDim2.new(0, 14, 0, 68)
+Pill.Text = "🐝 BSS  ▸"
+Pill.TextColor3 = Theme.TextPrimary
 Pill.TextSize = 12
 Pill.Font = Enum.Font.GothamBold
-Pill.BackgroundColor3 = Color3.fromRGB(24, 24, 34)
+Pill.BackgroundColor3 = Theme.GlassCard
+Pill.BackgroundTransparency = Theme.PillTrans
 Pill.BorderSizePixel = 0
 Pill.Active = true
 Pill.Draggable = true
 Pill.Visible = false
 Pill.Parent = gui
-Instance.new("UICorner", Pill).CornerRadius = UDim.new(0, 15)
+Instance.new("UICorner", Pill).CornerRadius = UDim.new(0, Theme.RadiusPill)
+do
+    local g = Instance.new("UIGradient", Pill)
+    g.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, Theme.BgMid),
+        ColorSequenceKeypoint.new(1, Theme.BgEnd),
+    })
+    g.Rotation = 135
+    local s = Instance.new("UIStroke", Pill)
+    s.Color = Theme.CardStroke
+    s.Thickness = 1
+    s.Transparency = 0.45
+    State._ui.registerBtn(Pill, Theme.GlassCard, Theme.BtnHover, Theme.CardStroke)
+end
 
 local Main = Instance.new("Frame")
-Main.Size = UDim2.new(0, 356, 0, 616)
-Main.Position = UDim2.new(0, 16, 0, 56)
-Main.BackgroundColor3 = Color3.fromRGB(18, 20, 28)
+Main.Size = UDim2.new(0, 660, 0, 476)
+Main.Position = UDim2.new(0, 18, 0, 54)
+Main.BackgroundColor3 = Color3.new(1, 1, 1)
+Main.BackgroundTransparency = Theme.WindowTrans
 Main.BorderSizePixel = 0
 Main.Active = true
 Main.Draggable = true
 Main.ClipsDescendants = false
 Main.Parent = gui
-Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 10)
+Instance.new("UICorner", Main).CornerRadius = UDim.new(0, Theme.RadiusWindow)
 do
-    local s = Instance.new("UIStroke", Main)
-    s.Color = Color3.fromRGB(235, 180, 45)
-    s.Thickness = 1.5
+    local bgGrad = Instance.new("UIGradient", Main)
+    bgGrad.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, Theme.BgStart),
+        ColorSequenceKeypoint.new(0.45, Theme.BgMid),
+        ColorSequenceKeypoint.new(1, Theme.BgEnd),
+    })
+    bgGrad.Rotation = 135
+
+    local mainStroke = Instance.new("UIStroke", Main)
+    mainStroke.Color = Theme.CardStroke
+    mainStroke.Thickness = 1.2
+    mainStroke.Transparency = 0.58
+
+    -- Clipped background glow layer (#6D4AFF corner glow + #5B215E magenta corner glow)
+    local glowLayer = Instance.new("Frame")
+    glowLayer.Name = "GlowLayer"
+    glowLayer.Size = UDim2.new(1, 0, 1, 0)
+    glowLayer.BackgroundTransparency = 1
+    glowLayer.ClipsDescendants = true
+    glowLayer.ZIndex = 0
+    glowLayer.Parent = Main
+    Instance.new("UICorner", glowLayer).CornerRadius = UDim.new(0, Theme.RadiusWindow)
+
+    local glowTL = Instance.new("Frame")
+    glowTL.Size = UDim2.new(0, 320, 0, 320)
+    glowTL.Position = UDim2.new(0, -110, 0, -120)
+    glowTL.BackgroundColor3 = Theme.GlowViolet
+    glowTL.BackgroundTransparency = 0
+    glowTL.BorderSizePixel = 0
+    glowTL.ZIndex = 0
+    glowTL.Parent = glowLayer
+    Instance.new("UICorner", glowTL).CornerRadius = UDim.new(1, 0)
+    local gTL = Instance.new("UIGradient", glowTL)
+    gTL.Transparency = NumberSequence.new({
+        NumberSequenceKeypoint.new(0, 0.72),
+        NumberSequenceKeypoint.new(0.55, 0.90),
+        NumberSequenceKeypoint.new(1, 1),
+    })
+
+    local glowBR = Instance.new("Frame")
+    glowBR.Size = UDim2.new(0, 340, 0, 340)
+    glowBR.Position = UDim2.new(1, -210, 1, -200)
+    glowBR.BackgroundColor3 = Theme.GlowMagenta
+    glowBR.BackgroundTransparency = 0
+    glowBR.BorderSizePixel = 0
+    glowBR.ZIndex = 0
+    glowBR.Parent = glowLayer
+    Instance.new("UICorner", glowBR).CornerRadius = UDim.new(1, 0)
+    local gBR = Instance.new("UIGradient", glowBR)
+    gBR.Transparency = NumberSequence.new({
+        NumberSequenceKeypoint.new(0, 0.68),
+        NumberSequenceKeypoint.new(0.55, 0.88),
+        NumberSequenceKeypoint.new(1, 1),
+    })
 end
 
 local MainScale = Instance.new("UIScale", Main)
@@ -4415,294 +4605,498 @@ local function updateScale()
     if not cam then return end
     local vp = cam.ViewportSize
     local vy, vx = vp.Y, vp.X
-    if vy > 0 and vy < 685 then
-        MainScale.Scale = math.clamp((vy - 34) / 634, 0.40, 0.94)
-    elseif vx > 0 and vx < 420 then
-        MainScale.Scale = math.clamp((vx - 20) / 370, 0.58, 0.94)
-    else
-        MainScale.Scale = 1
+    local sx = (vx > 0 and vx < 700) and math.clamp((vx - 24) / 676, 0.42, 1.0) or 1.0
+    local sy = (vy > 0 and vy < 520) and math.clamp((vy - 28) / 492, 0.42, 1.0) or 1.0
+    local target = math.min(sx, sy)
+    State._ui.targetScale = target
+    if not State._ui.minimizing and Main.Visible then
+        MainScale.Scale = target
     end
 end
 updateScale()
 pcall(function()
     local cam = workspace.CurrentCamera
     if cam and cam.ViewportSize.Y > 0 and cam.ViewportSize.Y < 520 then
-        Main.Position = UDim2.new(0, 12, 0, 22)
+        Main.Position = UDim2.new(0, 12, 0, 16)
     end
     if State.Minimized then
         Main.Visible = false
         Pill.Visible = true
+    else
+        MainScale.Scale = State._ui.targetScale * 0.92
+        State._ui.tween(MainScale, Theme.TweenMed, { Scale = State._ui.targetScale })
     end
 end)
 
-local TopBar = Instance.new("Frame")
-TopBar.Size = UDim2.new(1, 0, 0, 30)
-TopBar.BackgroundColor3 = Color3.fromRGB(28, 30, 42)
-TopBar.BorderSizePixel = 0
-TopBar.Parent = Main
-Instance.new("UICorner", TopBar).CornerRadius = UDim.new(0, 10)
-
-local Title = Instance.new("TextLabel")
-Title.Size = UDim2.new(0, 62, 1, 0)
-Title.Position = UDim2.new(0, 8, 0, 0)
-Title.Text = "🐝 BSS"
-Title.TextColor3 = Color3.fromRGB(255, 215, 90)
-Title.TextSize = 12
-Title.Font = Enum.Font.GothamBold
-Title.TextXAlignment = Enum.TextXAlignment.Left
-Title.BackgroundTransparency = 1
-Title.Parent = TopBar
+State._ui.setMinimized = function(minimize)
+    if State._ui.minimizing then return end
+    State.Minimized = minimize == true
+    saveConfig(true)
+    if minimize then
+        State._ui.minimizing = true
+        State.DrawerOpen = false
+        State.BearDrawerOpen = false
+        State.BloomDrawerOpen = false
+        local tw = State._ui.tween(MainScale, Theme.TweenFast, { Scale = State._ui.targetScale * 0.88 })
+        task.delay(Theme.TweenFast, function()
+            if Main and Main.Parent then Main.Visible = false end
+            if Pill and Pill.Parent then Pill.Visible = true end
+            State._ui.minimizing = false
+        end)
+        if not tw then
+            Main.Visible = false
+            Pill.Visible = true
+            State._ui.minimizing = false
+        end
+    else
+        Pill.Visible = false
+        MainScale.Scale = State._ui.targetScale * 0.88
+        Main.Visible = true
+        State._ui.tween(MainScale, Theme.TweenMed, { Scale = State._ui.targetScale })
+    end
+end
 
 local function makeBtn(parent, text, pos, size, color)
     local b = Instance.new("TextButton")
     b.Position = pos
     b.Size = size
     b.Text = text
-    b.TextColor3 = Color3.new(1, 1, 1)
+    b.TextColor3 = Theme.TextPrimary
     b.TextSize = 11
     b.Font = Enum.Font.GothamBold
-    b.BackgroundColor3 = color
+    b.BackgroundColor3 = color or Theme.BtnBase
+    b.BackgroundTransparency = Theme.BtnTrans
+    b.AutoButtonColor = false
     b.BorderSizePixel = 0
+    b.ZIndex = (parent.ZIndex or 1) + 2
     b.Parent = parent
-    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0, Theme.RadiusControl)
+    State._ui.registerBtn(b, b.BackgroundColor3, Theme.BtnHover, Theme.CardStroke)
     return b
 end
 
+State._ui.makeCard = function(parent, titleTxt, pos, size, zBase)
+    local card = Instance.new("Frame")
+    card.Position = pos
+    card.Size = size
+    card.BackgroundColor3 = Theme.GlassCard
+    card.BackgroundTransparency = Theme.CardTrans
+    card.BorderSizePixel = 0
+    card.ZIndex = zBase or 3
+    card.Parent = parent
+    Instance.new("UICorner", card).CornerRadius = UDim.new(0, Theme.RadiusCard)
+
+    local st = Instance.new("UIStroke", card)
+    st.Color = Theme.CardStroke
+    st.Thickness = 1
+    st.Transparency = Theme.StrokeTrans
+
+    local pad = Instance.new("UIPadding", card)
+    pad.PaddingTop = UDim.new(0, Theme.CardPad)
+    pad.PaddingBottom = UDim.new(0, Theme.CardPad)
+    pad.PaddingLeft = UDim.new(0, Theme.CardPad)
+    pad.PaddingRight = UDim.new(0, Theme.CardPad)
+
+    if titleTxt and #titleTxt > 0 then
+        local hdr = Instance.new("TextLabel")
+        hdr.Size = UDim2.new(1, 0, 0, 16)
+        hdr.Position = UDim2.new(0, 0, 0, 0)
+        hdr.Text = titleTxt
+        hdr.TextColor3 = Theme.TextMuted
+        hdr.TextSize = 10
+        hdr.Font = Enum.Font.GothamBold
+        hdr.TextXAlignment = Enum.TextXAlignment.Left
+        hdr.BackgroundTransparency = 1
+        hdr.ZIndex = card.ZIndex + 1
+        hdr.Parent = card
+    end
+    return card, st
+end
+
+State._ui.makeStatusBox = function(parent, text, pos, size, color)
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = size
+    lbl.Position = pos
+    lbl.Text = text
+    lbl.TextColor3 = color or Theme.TextPrimary
+    lbl.TextSize = 9
+    lbl.Font = Enum.Font.GothamBold
+    lbl.TextWrapped = true
+    lbl.BackgroundColor3 = Theme.GlassStatus
+    lbl.BackgroundTransparency = 0.22
+    lbl.BorderSizePixel = 0
+    lbl.ZIndex = (parent.ZIndex or 1) + 2
+    lbl.Parent = parent
+    Instance.new("UICorner", lbl).CornerRadius = UDim.new(0, Theme.RadiusControl)
+    local s = Instance.new("UIStroke", lbl)
+    s.Color = Theme.CardStroke
+    s.Thickness = 1
+    s.Transparency = 0.78
+    local pad = Instance.new("UIPadding", lbl)
+    pad.PaddingLeft = UDim.new(0, 8)
+    pad.PaddingRight = UDim.new(0, 8)
+    return lbl
+end
+
+local TopBar = Instance.new("Frame")
+TopBar.Size = UDim2.new(1, -24, 0, 42)
+TopBar.Position = UDim2.new(0, 12, 0, 10)
+TopBar.BackgroundColor3 = Theme.GlassTopBar
+TopBar.BackgroundTransparency = Theme.TopBarTrans
+TopBar.BorderSizePixel = 0
+TopBar.ZIndex = 5
+TopBar.Parent = Main
+Instance.new("UICorner", TopBar).CornerRadius = UDim.new(0, Theme.RadiusCard)
 do
-    local tFarm = makeBtn(TopBar, "🌾 FARMA", UDim2.new(0, 70, 0, 4), UDim2.new(0, 92, 0, 22), Color3.fromRGB(55, 130, 75))
-    tFarm.TextSize = 10
-    local tPerf = makeBtn(TopBar, "📊 PERFORMANCE", UDim2.new(0, 166, 0, 4), UDim2.new(0, 124, 0, 22), Color3.fromRGB(45, 50, 68))
-    tPerf.TextSize = 10
-    State._perf.ui.farmTabBtn = tFarm
-    State._perf.ui.perfTabBtn = tPerf
+    local s = Instance.new("UIStroke", TopBar)
+    s.Color = Theme.CardStroke
+    s.Thickness = 1
+    s.Transparency = Theme.StrokeTrans
 end
 
-local MinBtn   = makeBtn(TopBar, "–", UDim2.new(1, -56, 0, 4), UDim2.new(0, 24, 0, 22), Color3.fromRGB(55, 85, 135))
-local CloseBtn = makeBtn(TopBar, "X", UDim2.new(1, -28, 0, 4), UDim2.new(0, 24, 0, 22), Color3.fromRGB(165, 45, 45))
-
-local StatsLbl = Instance.new("TextLabel")
-StatsLbl.Size = UDim2.new(1, -20, 0, 18)
-StatsLbl.Position = UDim2.new(0, 10, 0, 34)
-StatsLbl.Text = "Plecak: 0 / 0 (0%) | Miód: 0"
-StatsLbl.TextColor3 = Color3.fromRGB(215, 225, 245)
-StatsLbl.TextSize = 10
-StatsLbl.Font = Enum.Font.GothamMedium
-StatsLbl.TextXAlignment = Enum.TextXAlignment.Left
-StatsLbl.BackgroundTransparency = 1
-StatsLbl.Parent = Main
-
-local StatusBox = Instance.new("TextLabel")
-StatusBox.Size = UDim2.new(1, -20, 0, 30)
-StatusBox.Position = UDim2.new(0, 10, 0, 54)
-StatusBox.Text = State.Status
-StatusBox.TextColor3 = Color3.fromRGB(255, 225, 120)
-StatusBox.TextSize = 10
-StatusBox.Font = Enum.Font.GothamBold
-StatusBox.TextWrapped = true
-StatusBox.BackgroundColor3 = Color3.fromRGB(26, 28, 40)
-StatusBox.BorderSizePixel = 0
-StatusBox.Parent = Main
-Instance.new("UICorner", StatusBox).CornerRadius = UDim.new(0, 6)
-
-local DrawerBtn = makeBtn(Main, "🗺️ Kraina: Pine Tree Forest  ▼", UDim2.new(0, 10, 0, 90), UDim2.new(1, -20, 0, 28), Color3.fromRGB(45, 75, 125))
-DrawerBtn.TextXAlignment = Enum.TextXAlignment.Left
-Instance.new("UIPadding", DrawerBtn).PaddingLeft = UDim.new(0, 8)
-
-local DrawerFrame = Instance.new("ScrollingFrame")
-DrawerFrame.Size = UDim2.new(1, -20, 0, 200)
-DrawerFrame.Position = UDim2.new(0, 10, 0, 120)
-DrawerFrame.BackgroundColor3 = Color3.fromRGB(22, 26, 36)
-DrawerFrame.BorderSizePixel = 0
-DrawerFrame.ScrollBarThickness = 5
-DrawerFrame.CanvasSize = UDim2.new(0, 0, 0, #FIELDS * 28 + 8)
-DrawerFrame.Visible = false
-DrawerFrame.Active = true
-DrawerFrame.ZIndex = 10
-DrawerFrame.Parent = Main
-Instance.new("UICorner", DrawerFrame).CornerRadius = UDim.new(0, 8)
+local Title = Instance.new("TextLabel")
 do
-    local s = Instance.new("UIStroke", DrawerFrame)
-    s.Color = Color3.fromRGB(90, 145, 225)
-    s.Thickness = 1.2
+    local iconBadge = Instance.new("TextLabel")
+    iconBadge.Size = UDim2.new(0, 28, 0, 28)
+    iconBadge.Position = UDim2.new(0, 8, 0.5, -14)
+    iconBadge.Text = "🐝"
+    iconBadge.TextSize = 15
+    iconBadge.Font = Enum.Font.GothamBold
+    iconBadge.BackgroundColor3 = Theme.AccentViolet
+    iconBadge.BackgroundTransparency = 0.18
+    iconBadge.TextColor3 = Theme.TextPrimary
+    iconBadge.ZIndex = 6
+    iconBadge.Parent = TopBar
+    Instance.new("UICorner", iconBadge).CornerRadius = UDim.new(0, Theme.RadiusControl)
+    local is = Instance.new("UIStroke", iconBadge)
+    is.Color = Theme.CardStroke
+    is.Thickness = 1
+    is.Transparency = 0.45
+
+    Title.Size = UDim2.new(0, 118, 0, 18)
+    Title.Position = UDim2.new(0, 44, 0, 5)
+    Title.Text = "BSS AUTO"
+    Title.TextColor3 = Theme.TextPrimary
+    Title.TextSize = 13
+    Title.Font = Enum.Font.GothamBlack
+    Title.TextXAlignment = Enum.TextXAlignment.Left
+    Title.BackgroundTransparency = 1
+    Title.ZIndex = 6
+    Title.Parent = TopBar
+
+    local subTitle = Instance.new("TextLabel")
+    subTitle.Size = UDim2.new(0, 118, 0, 12)
+    subTitle.Position = UDim2.new(0, 44, 0, 23)
+    subTitle.Text = "DARK GLASS BENTO"
+    subTitle.TextColor3 = Theme.TextMuted
+    subTitle.TextSize = 8
+    subTitle.Font = Enum.Font.GothamBold
+    subTitle.TextXAlignment = Enum.TextXAlignment.Left
+    subTitle.BackgroundTransparency = 1
+    subTitle.ZIndex = 6
+    subTitle.Parent = TopBar
 end
-
-local FieldBtns = {}
-for i, f in ipairs(FIELDS) do
-    local b = makeBtn(DrawerFrame, string.format("  [%s] %s", f.tag, f.name), UDim2.new(0, 6, 0, 4 + (i - 1) * 28), UDim2.new(1, -16, 0, 24), Color3.fromRGB(38, 44, 58))
-    b.TextSize = 10
-    b.TextXAlignment = Enum.TextXAlignment.Left
-    b.ZIndex = 11
-    FieldBtns[f.name] = { btn = b, tag = f.tag }
-end
-
-local FarmBtn    = makeBtn(Main, "🌾 AUTO FARM: OFF",         UDim2.new(0, 10, 0, 124), UDim2.new(1, -20, 0, 32), Color3.fromRGB(45, 140, 65))
-local ConvBtn    = makeBtn(Main, "🍯 AUTO CONVERT: ON",       UDim2.new(0, 10, 0, 162), UDim2.new(0.5, -14, 0, 26), Color3.fromRGB(185, 125, 30))
-local TokBtn     = makeBtn(Main, "🪙 TOKENY: ON",             UDim2.new(0.5, 4, 0, 162), UDim2.new(0.5, -14, 0, 26), Color3.fromRGB(45, 115, 155))
-local NowConvBtn = makeBtn(Main, "🏠 KONWERTUJ TERAZ W ULU",    UDim2.new(0, 10, 0, 194), UDim2.new(1, -20, 0, 26), Color3.fromRGB(115, 75, 155))
-
--- Quest Section (Bear selector drawer + Auto Quest toggle)
-local QuestLbl = Instance.new("TextLabel")
-QuestLbl.Size = UDim2.new(1, -20, 0, 36)
-QuestLbl.Position = UDim2.new(0, 10, 0, 226)
-QuestLbl.Text = State.QuestStatus
-QuestLbl.TextColor3 = Color3.fromRGB(170, 230, 255)
-QuestLbl.TextSize = 10
-QuestLbl.Font = Enum.Font.GothamBold
-QuestLbl.TextWrapped = true
-QuestLbl.BackgroundColor3 = Color3.fromRGB(24, 28, 40)
-QuestLbl.BorderSizePixel = 0
-QuestLbl.Parent = Main
-Instance.new("UICorner", QuestLbl).CornerRadius = UDim.new(0, 6)
-
-local BearDrawerBtn = makeBtn(Main, "🐻 Miś: Black Bear  ▼", UDim2.new(0, 10, 0, 266), UDim2.new(1, -20, 0, 26), Color3.fromRGB(115, 78, 42))
-BearDrawerBtn.TextXAlignment = Enum.TextXAlignment.Left
-Instance.new("UIPadding", BearDrawerBtn).PaddingLeft = UDim.new(0, 8)
-
-local BearDrawerFrame = Instance.new("ScrollingFrame")
-BearDrawerFrame.Size = UDim2.new(1, -20, 0, 172)
-BearDrawerFrame.Position = UDim2.new(0, 10, 0, 294)
-BearDrawerFrame.BackgroundColor3 = Color3.fromRGB(24, 24, 34)
-BearDrawerFrame.BorderSizePixel = 0
-BearDrawerFrame.ScrollBarThickness = 5
-BearDrawerFrame.CanvasSize = UDim2.new(0, 0, 0, #QUEST_BEARS * 28 + 8)
-BearDrawerFrame.Visible = false
-BearDrawerFrame.Active = true
-BearDrawerFrame.ZIndex = 12
-BearDrawerFrame.Parent = Main
-Instance.new("UICorner", BearDrawerFrame).CornerRadius = UDim.new(0, 8)
-do
-    local s = Instance.new("UIStroke", BearDrawerFrame)
-    s.Color = Color3.fromRGB(235, 165, 65)
-    s.Thickness = 1.2
-end
-
-local BearBtns = {}
-for i, bInfo in ipairs(QUEST_BEARS) do
-    local b = makeBtn(BearDrawerFrame, string.format("  [%s] %s (%s)", bInfo.tag, bInfo.name, bInfo.note),
-        UDim2.new(0, 6, 0, 4 + (i - 1) * 28), UDim2.new(1, -16, 0, 24), Color3.fromRGB(40, 44, 58))
-    b.TextSize = 10
-    b.TextXAlignment = Enum.TextXAlignment.Left
-    b.ZIndex = 13
-    BearBtns[bInfo.name] = { btn = b, tag = bInfo.tag, note = bInfo.note }
-end
-
-local QuestBtn       = makeBtn(Main, "📜 AUTO QUEST: OFF",  UDim2.new(0, 10, 0, 296), UDim2.new(1, -20, 0, 32), Color3.fromRGB(65, 70, 85))
-local AttachBtn      = makeBtn(Main, "🔄 AUTO ATTACH: ON",  UDim2.new(0, 10, 0, 334), UDim2.new(0.5, -14, 0, 26), Color3.fromRGB(40, 125, 115))
-local ClaimHiveBtn   = makeBtn(Main, "🏠 CLAIM HIVE: ON",   UDim2.new(0.5, 4, 0, 334), UDim2.new(0.5, -14, 0, 26), Color3.fromRGB(50, 130, 85))
-local AllTokensBtn   = makeBtn(Main, "🧲 ALL TOKENS: OFF",  UDim2.new(0, 10, 0, 366), UDim2.new(0.5, -14, 0, 26), Color3.fromRGB(65, 70, 85))
-local WealthClockBtn = makeBtn(Main, "⏰ WEALTH CLOCK: OFF", UDim2.new(0.5, 4, 0, 366), UDim2.new(0.5, -14, 0, 26), Color3.fromRGB(65, 70, 85))
-local PlantersBtn    = makeBtn(Main, "🪴 PLANTERS: ON",     UDim2.new(0, 10, 0, 398), UDim2.new(0.5, -14, 0, 26), Color3.fromRGB(55, 145, 75))
-local SproutBtn      = makeBtn(Main, "🌱 AUTO SPROUT: ON",  UDim2.new(0, 10, 0, 430), UDim2.new(0.5, -14, 0, 26), Color3.fromRGB(45, 160, 105))
-local PuffBtn        = makeBtn(Main, "🍄 PUFFSHROOM: OFF",  UDim2.new(0, 10, 0, 462), UDim2.new(0.5, -14, 0, 26), Color3.fromRGB(65, 70, 85))
-AttachBtn.TextSize = 10; ClaimHiveBtn.TextSize = 10; AllTokensBtn.TextSize = 10; WealthClockBtn.TextSize = 10; PlantersBtn.TextSize = 10; SproutBtn.TextSize = 10; PuffBtn.TextSize = 10
-
-local PlanterLbl = Instance.new("TextLabel")
-PlanterLbl.Size = UDim2.new(0.5, -14, 0, 26)
-PlanterLbl.Position = UDim2.new(0.5, 4, 0, 398)
-PlanterLbl.Text = State.PlanterStatus
-PlanterLbl.TextColor3 = Color3.fromRGB(165, 240, 175)
-PlanterLbl.TextSize = 8
-PlanterLbl.Font = Enum.Font.GothamBold
-PlanterLbl.TextWrapped = true
-PlanterLbl.BackgroundColor3 = Color3.fromRGB(24, 30, 38)
-PlanterLbl.BorderSizePixel = 0
-PlanterLbl.Parent = Main
-Instance.new("UICorner", PlanterLbl).CornerRadius = UDim.new(0, 6)
-
-local SproutLbl = Instance.new("TextLabel")
-SproutLbl.Size = UDim2.new(0.5, -14, 0, 26)
-SproutLbl.Position = UDim2.new(0.5, 4, 0, 430)
-SproutLbl.Text = State.SproutStatus
-SproutLbl.TextColor3 = Color3.fromRGB(150, 245, 195)
-SproutLbl.TextSize = 9
-SproutLbl.Font = Enum.Font.GothamBold
-SproutLbl.TextWrapped = true
-SproutLbl.BackgroundColor3 = Color3.fromRGB(24, 30, 38)
-SproutLbl.BorderSizePixel = 0
-SproutLbl.Parent = Main
-Instance.new("UICorner", SproutLbl).CornerRadius = UDim.new(0, 6)
-
-local PuffLbl = Instance.new("TextLabel")
-PuffLbl.Size = UDim2.new(0.5, -14, 0, 26)
-PuffLbl.Position = UDim2.new(0.5, 4, 0, 462)
-PuffLbl.Text = State.PuffStatus
-PuffLbl.TextColor3 = Color3.fromRGB(235, 175, 255)
-PuffLbl.TextSize = 9
-PuffLbl.Font = Enum.Font.GothamBold
-PuffLbl.TextWrapped = true
-PuffLbl.BackgroundColor3 = Color3.fromRGB(24, 30, 38)
-PuffLbl.BorderSizePixel = 0
-PuffLbl.Parent = Main
-Instance.new("UICorner", PuffLbl).CornerRadius = UDim.new(0, 6)
 
 do
-    local bDrawerBtn = makeBtn(Main, "🌸 Kolor Blooma: Any  ▲", UDim2.new(0, 10, 0, 494), UDim2.new(1, -20, 0, 24), Color3.fromRGB(130, 55, 110))
-    bDrawerBtn.TextSize = 10
-    bDrawerBtn.TextXAlignment = Enum.TextXAlignment.Left
-    Instance.new("UIPadding", bDrawerBtn).PaddingLeft = UDim.new(0, 8)
+    local tabTrack = Instance.new("Frame")
+    tabTrack.Size = UDim2.new(0, 344, 0, 30)
+    tabTrack.Position = UDim2.new(1, -418, 0.5, -15)
+    tabTrack.BackgroundColor3 = Theme.BtnBase
+    tabTrack.BackgroundTransparency = 0.35
+    tabTrack.BorderSizePixel = 0
+    tabTrack.ZIndex = 6
+    tabTrack.Parent = TopBar
+    Instance.new("UICorner", tabTrack).CornerRadius = UDim.new(0, Theme.RadiusControl)
+    local ts = Instance.new("UIStroke", tabTrack)
+    ts.Color = Theme.CardStroke
+    ts.Thickness = 1
+    ts.Transparency = 0.78
 
-    local bDrawerFrame = Instance.new("ScrollingFrame")
-    bDrawerFrame.Size = UDim2.new(1, -20, 0, 174)
-    bDrawerFrame.Position = UDim2.new(0, 10, 0, 318)
-    bDrawerFrame.BackgroundColor3 = Color3.fromRGB(24, 22, 34)
-    bDrawerFrame.BorderSizePixel = 0
-    bDrawerFrame.ScrollBarThickness = 5
-    bDrawerFrame.CanvasSize = UDim2.new(0, 0, 0, #State._bloomColors * 26 + 8)
-    bDrawerFrame.Visible = false
-    bDrawerFrame.Active = true
-    bDrawerFrame.ZIndex = 14
-    bDrawerFrame.Parent = Main
-    Instance.new("UICorner", bDrawerFrame).CornerRadius = UDim.new(0, 8)
-    local s = Instance.new("UIStroke", bDrawerFrame)
-    s.Color = Color3.fromRGB(235, 110, 195)
-    s.Thickness = 1.2
+    local tabPill = Instance.new("Frame")
+    tabPill.Size = UDim2.new(0, 108, 0, 24)
+    tabPill.Position = UDim2.new(0, 4, 0.5, -12)
+    tabPill.BackgroundColor3 = Theme.AccentViolet
+    tabPill.BackgroundTransparency = 0.12
+    tabPill.BorderSizePixel = 0
+    tabPill.ZIndex = 7
+    tabPill.Parent = tabTrack
+    Instance.new("UICorner", tabPill).CornerRadius = UDim.new(0, 7)
 
-    local cBtns = {}
-    for i, cInfo in ipairs(State._bloomColors) do
-        local cb = makeBtn(bDrawerFrame, "  " .. cInfo.label,
-            UDim2.new(0, 6, 0, 4 + (i - 1) * 26), UDim2.new(1, -16, 0, 22), Color3.fromRGB(40, 40, 56))
-        cb.TextSize = 10
-        cb.TextXAlignment = Enum.TextXAlignment.Left
-        cb.ZIndex = 15
-        cBtns[cInfo.name] = { btn = cb, label = cInfo.label }
+    local tabUnderline = Instance.new("Frame")
+    tabUnderline.Size = UDim2.new(0, 44, 0, 2)
+    tabUnderline.Position = UDim2.new(0.5, -22, 1, -2)
+    tabUnderline.BackgroundColor3 = Theme.StatusMint
+    tabUnderline.BorderSizePixel = 0
+    tabUnderline.ZIndex = 8
+    tabUnderline.Parent = tabPill
+    Instance.new("UICorner", tabUnderline).CornerRadius = UDim.new(1, 0)
+
+    local defs = {
+        { key = "farm",  label = "🏠 Dashboard",    x = 4,   w = 108 },
+        { key = "world", label = "🌸 Świat & Bloom", x = 116, w = 114 },
+        { key = "perf",  label = "📊 Performance",  x = 234, w = 106 },
+    }
+    for _, d in ipairs(defs) do
+        local tb = Instance.new("TextButton")
+        tb.Size = UDim2.new(0, d.w, 0, 24)
+        tb.Position = UDim2.new(0, d.x, 0.5, -12)
+        tb.Text = d.label
+        tb.TextColor3 = Theme.TextMuted
+        tb.TextSize = 10
+        tb.Font = Enum.Font.GothamBold
+        tb.BackgroundTransparency = 1
+        tb.AutoButtonColor = false
+        tb.BorderSizePixel = 0
+        tb.ZIndex = 9
+        tb.Parent = tabTrack
+        State._ui.tabBtns[d.key] = { btn = tb, x = d.x, w = d.w }
+        addConn(tb.MouseEnter:Connect(function()
+            if State._perf.tab ~= d.key then
+                State._ui.tween(tb, Theme.TweenFast, { TextColor3 = Theme.TextPrimary })
+            end
+        end))
+        addConn(tb.MouseLeave:Connect(function()
+            if State._perf.tab ~= d.key then
+                State._ui.tween(tb, Theme.TweenFast, { TextColor3 = Theme.TextMuted })
+            end
+        end))
+    end
+    State._ui.tabPill = tabPill
+    State._perf.ui.farmTabBtn = State._ui.tabBtns.farm.btn
+    State._perf.ui.worldTabBtn = State._ui.tabBtns.world.btn
+    State._perf.ui.perfTabBtn = State._ui.tabBtns.perf.btn
+end
+
+local MinBtn   = makeBtn(TopBar, "–", UDim2.new(1, -66, 0.5, -13), UDim2.new(0, 28, 0, 26), Theme.BtnBase)
+local CloseBtn = makeBtn(TopBar, "×", UDim2.new(1, -34, 0.5, -13), UDim2.new(0, 28, 0, 26), Theme.StatusDanger)
+CloseBtn.TextSize = 14
+State._ui.setBtnTheme(CloseBtn, "close", Theme.StatusDanger, Color3.fromRGB(245, 78, 88), Theme.StatusDanger, 0.45)
+
+-- Bento Grid Pages Container (636 x 384)
+do
+    local dashPage = Instance.new("Frame")
+    dashPage.Size = UDim2.new(1, -24, 1, -92)
+    dashPage.Position = UDim2.new(0, 12, 0, 62)
+    dashPage.BackgroundTransparency = 1
+    dashPage.Visible = true
+    dashPage.ZIndex = 2
+    dashPage.Parent = Main
+    State._ui.pages.farm = dashPage
+
+    local worldPage = Instance.new("Frame")
+    worldPage.Size = UDim2.new(1, -24, 1, -92)
+    worldPage.Position = UDim2.new(0, 12, 0, 62)
+    worldPage.BackgroundTransparency = 1
+    worldPage.Visible = false
+    worldPage.ZIndex = 2
+    worldPage.Parent = Main
+    State._ui.pages.world = worldPage
+end
+
+-- DASHBOARD PAGE: 4 Bento Cards (Hero Farm + Quick Actions + Auto Quest + Planters & Sprouts)
+local StatsLbl, StatusBox, DrawerBtn, FarmBtn, ConvBtn, TokBtn, NowConvBtn
+local QuestLbl, BearDrawerBtn, QuestBtn, AttachBtn, ClaimHiveBtn, AllTokensBtn, WealthClockBtn
+local PlantersBtn, SproutBtn, PlanterLbl, SproutLbl
+
+do
+    local dash = State._ui.pages.farm
+    -- Card 1 (Top Left Big Hero): Farm & Telemetry
+    local farmCard = State._ui.makeCard(dash, "⚡ TELEMETRIA & FARMA", UDim2.new(0, 0, 0, 0), UDim2.new(0, 374, 0, 206), 3)
+
+    local pctBadge = Instance.new("TextLabel")
+    pctBadge.Size = UDim2.new(0, 56, 0, 16)
+    pctBadge.Position = UDim2.new(1, -56, 0, 0)
+    pctBadge.Text = "0%"
+    pctBadge.TextColor3 = Theme.StatusMint
+    pctBadge.TextSize = 10
+    pctBadge.Font = Enum.Font.GothamBlack
+    pctBadge.TextXAlignment = Enum.TextXAlignment.Right
+    pctBadge.BackgroundTransparency = 1
+    pctBadge.ZIndex = 4
+    pctBadge.Parent = farmCard
+    State._ui.pctBadge = pctBadge
+
+    StatsLbl = Instance.new("TextLabel")
+    StatsLbl.Size = UDim2.new(1, 0, 0, 18)
+    StatsLbl.Position = UDim2.new(0, 0, 0, 20)
+    StatsLbl.Text = "Plecak: 0 / 0 (0%) | Miód: 0"
+    StatsLbl.TextColor3 = Theme.TextPrimary
+    StatsLbl.TextSize = 10
+    StatsLbl.Font = Enum.Font.GothamBold
+    StatsLbl.TextXAlignment = Enum.TextXAlignment.Left
+    StatsLbl.BackgroundTransparency = 1
+    StatsLbl.ZIndex = 4
+    StatsLbl.Parent = farmCard
+
+    local barTrack = Instance.new("Frame")
+    barTrack.Size = UDim2.new(1, 0, 0, 6)
+    barTrack.Position = UDim2.new(0, 0, 0, 41)
+    barTrack.BackgroundColor3 = Theme.BtnBase
+    barTrack.BackgroundTransparency = 0.25
+    barTrack.BorderSizePixel = 0
+    barTrack.ZIndex = 4
+    barTrack.Parent = farmCard
+    Instance.new("UICorner", barTrack).CornerRadius = UDim.new(1, 0)
+
+    local barFill = Instance.new("Frame")
+    barFill.Size = UDim2.new(0, 0, 1, 0)
+    barFill.BackgroundColor3 = Theme.AccentViolet
+    barFill.BorderSizePixel = 0
+    barFill.ZIndex = 5
+    barFill.Parent = barTrack
+    Instance.new("UICorner", barFill).CornerRadius = UDim.new(1, 0)
+    State._ui.polFill = barFill
+
+    StatusBox = State._ui.makeStatusBox(farmCard, State.Status, UDim2.new(0, 0, 0, 54), UDim2.new(1, 0, 0, 42), Theme.TextPrimary)
+    StatusBox.TextSize = 10
+    StatusBox.TextXAlignment = Enum.TextXAlignment.Left
+    do
+        local accentBar = Instance.new("Frame")
+        accentBar.Size = UDim2.new(0, 3, 1, -10)
+        accentBar.Position = UDim2.new(0, -4, 0, 5)
+        accentBar.BackgroundColor3 = Theme.AccentViolet
+        accentBar.BorderSizePixel = 0
+        accentBar.ZIndex = StatusBox.ZIndex + 1
+        accentBar.Parent = StatusBox
+        Instance.new("UICorner", accentBar).CornerRadius = UDim.new(1, 0)
     end
 
-    local bBtn = makeBtn(Main, "🌸 BLOOM PETALS: OFF", UDim2.new(0, 10, 0, 524), UDim2.new(0.5, -14, 0, 26), Color3.fromRGB(65, 70, 85))
+    DrawerBtn = makeBtn(farmCard, "🗺️ Kraina: Pine Tree Forest  ▼", UDim2.new(0, 0, 0, 102), UDim2.new(1, 0, 0, 32), Theme.BtnBase)
+    DrawerBtn.TextSize = 10
+    DrawerBtn.TextXAlignment = Enum.TextXAlignment.Left
+    Instance.new("UIPadding", DrawerBtn).PaddingLeft = UDim.new(0, 10)
+
+    FarmBtn = makeBtn(farmCard, "🌾 AUTO FARM: OFF", UDim2.new(0, 0, 0, 140), UDim2.new(1, 0, 0, 42), Theme.BtnBase)
+    FarmBtn.TextSize = 12
+
+    -- Card 2 (Top Right Narrower): Quick Actions
+    local quickCard = State._ui.makeCard(dash, "⚙️ QUICK ACTIONS", UDim2.new(0, 386, 0, 0), UDim2.new(0, 250, 0, 206), 3)
+    ConvBtn        = makeBtn(quickCard, "🍯 CONVERT: ON",   UDim2.new(0, 0, 0, 24),  UDim2.new(0.5, -4, 0, 36), Theme.BtnBase)
+    TokBtn         = makeBtn(quickCard, "🪙 TOKENY: ON",    UDim2.new(0.5, 4, 0, 24), UDim2.new(0.5, -4, 0, 36), Theme.BtnBase)
+    AttachBtn      = makeBtn(quickCard, "🔄 ATTACH: ON",    UDim2.new(0, 0, 0, 66),  UDim2.new(0.5, -4, 0, 36), Theme.BtnBase)
+    ClaimHiveBtn   = makeBtn(quickCard, "🏠 HIVE: ON",      UDim2.new(0.5, 4, 0, 66), UDim2.new(0.5, -4, 0, 36), Theme.BtnBase)
+    AllTokensBtn   = makeBtn(quickCard, "🧲 ALL TOK: OFF",  UDim2.new(0, 0, 0, 108), UDim2.new(0.5, -4, 0, 36), Theme.BtnBase)
+    WealthClockBtn = makeBtn(quickCard, "⏰ WEALTH: OFF",   UDim2.new(0.5, 4, 0, 108),UDim2.new(0.5, -4, 0, 36), Theme.BtnBase)
+    ConvBtn.TextSize = 9; TokBtn.TextSize = 9; AttachBtn.TextSize = 9; ClaimHiveBtn.TextSize = 9; AllTokensBtn.TextSize = 9; WealthClockBtn.TextSize = 9
+
+    NowConvBtn = makeBtn(quickCard, "🏠 KONWERTUJ TERAZ W ULU", UDim2.new(0, 0, 0, 150), UDim2.new(1, 0, 0, 32), Theme.AccentViolet)
+    NowConvBtn.TextSize = 10
+    State._ui.setBtnTheme(NowConvBtn, "nowconv", Theme.AccentViolet, Theme.AccentHover, Theme.CardStroke, 0.42)
+
+    -- Card 3 (Bottom Left): Auto Quest
+    local questCard = State._ui.makeCard(dash, "🐻 AUTO QUEST", UDim2.new(0, 0, 0, 218), UDim2.new(0, 326, 0, 166), 3)
+    QuestLbl = State._ui.makeStatusBox(questCard, State.QuestStatus, UDim2.new(0, 0, 0, 22), UDim2.new(1, 0, 0, 44), Theme.TextPrimary)
+    QuestLbl.TextSize = 9
+    BearDrawerBtn = makeBtn(questCard, "🐻 Miś: Black Bear  ▼", UDim2.new(0, 0, 0, 72), UDim2.new(1, 0, 0, 30), Theme.BtnBase)
+    BearDrawerBtn.TextSize = 10
+    BearDrawerBtn.TextXAlignment = Enum.TextXAlignment.Left
+    Instance.new("UIPadding", BearDrawerBtn).PaddingLeft = UDim.new(0, 10)
+    QuestBtn = makeBtn(questCard, "📜 AUTO QUEST: OFF", UDim2.new(0, 0, 0, 108), UDim2.new(1, 0, 0, 34), Theme.BtnBase)
+    QuestBtn.TextSize = 10
+
+    -- Card 4 (Bottom Right): Planters & Sprouts
+    local ecoCard = State._ui.makeCard(dash, "🌿 PLANTERY & SPROUTY", UDim2.new(0, 338, 0, 218), UDim2.new(0, 298, 0, 166), 3)
+    PlantersBtn = makeBtn(ecoCard, "🪴 PLANTERS: ON", UDim2.new(0, 0, 0, 26), UDim2.new(0, 132, 0, 50), Theme.BtnBase)
+    PlantersBtn.TextSize = 9
+    PlanterLbl  = State._ui.makeStatusBox(ecoCard, State.PlanterStatus, UDim2.new(0, 140, 0, 26), UDim2.new(1, -140, 0, 50), Theme.StatusMint)
+    PlanterLbl.TextSize = 8
+
+    SproutBtn   = makeBtn(ecoCard, "🌱 AUTO SPROUT: ON", UDim2.new(0, 0, 0, 86), UDim2.new(0, 132, 0, 50), Theme.BtnBase)
+    SproutBtn.TextSize = 9
+    SproutLbl   = State._ui.makeStatusBox(ecoCard, State.SproutStatus, UDim2.new(0, 140, 0, 86), UDim2.new(1, -140, 0, 50), Theme.StatusMint)
+    SproutLbl.TextSize = 9
+end
+
+-- WORLD & BLOOM PAGE: 3 Bento Cards (Bloom Petals + Puffshroom + Session Overview)
+local PuffBtn, PuffLbl
+do
+    local wp = State._ui.pages.world
+    local bloomCard = State._ui.makeCard(wp, "🌸 BLOOM PETALS & POLE", UDim2.new(0, 0, 0, 0), UDim2.new(0, 374, 0, 244), 3)
+
+    local bDrawerBtn = makeBtn(bloomCard, "🌸 Kolor Blooma: Any  ▼", UDim2.new(0, 0, 0, 26), UDim2.new(1, 0, 0, 34), Theme.BtnBase)
+    bDrawerBtn.TextSize = 10
+    bDrawerBtn.TextXAlignment = Enum.TextXAlignment.Left
+    Instance.new("UIPadding", bDrawerBtn).PaddingLeft = UDim.new(0, 10)
+
+    local bBtn = makeBtn(bloomCard, "🌸 BLOOM PETALS: OFF", UDim2.new(0, 0, 0, 70), UDim2.new(0, 166, 0, 66), Theme.BtnBase)
     bBtn.TextSize = 10
-
-    local bLbl = Instance.new("TextLabel")
-    bLbl.Size = UDim2.new(0.5, -14, 0, 26)
-    bLbl.Position = UDim2.new(0.5, 4, 0, 524)
-    bLbl.Text = State.BloomStatus
-    bLbl.TextColor3 = Color3.fromRGB(255, 185, 225)
+    local bLbl = State._ui.makeStatusBox(bloomCard, State.BloomStatus, UDim2.new(0, 174, 0, 70), UDim2.new(1, -174, 0, 66), Theme.StatusRose)
     bLbl.TextSize = 9
-    bLbl.Font = Enum.Font.GothamBold
-    bLbl.TextWrapped = true
-    bLbl.BackgroundColor3 = Color3.fromRGB(24, 28, 38)
-    bLbl.BorderSizePixel = 0
-    bLbl.Parent = Main
-    Instance.new("UICorner", bLbl).CornerRadius = UDim.new(0, 6)
 
-    local bfBtn = makeBtn(Main, "🌺 BLOOMS ON FIELD: OFF", UDim2.new(0, 10, 0, 556), UDim2.new(0.5, -14, 0, 26), Color3.fromRGB(65, 70, 85))
+    local bfBtn = makeBtn(bloomCard, "🌺 BLOOMS ON FIELD: OFF", UDim2.new(0, 0, 0, 146), UDim2.new(0, 166, 0, 66), Theme.BtnBase)
     bfBtn.TextSize = 9
+    local bfLbl = State._ui.makeStatusBox(bloomCard, State.BloomsOnFieldStatus, UDim2.new(0, 174, 0, 146), UDim2.new(1, -174, 0, 66), Theme.StatusRose)
+    bfLbl.TextSize = 9
 
-    local bfLbl = Instance.new("TextLabel")
-    bfLbl.Size = UDim2.new(0.5, -14, 0, 26)
-    bfLbl.Position = UDim2.new(0.5, 4, 0, 556)
-    bfLbl.Text = State.BloomsOnFieldStatus
-    bfLbl.TextColor3 = Color3.fromRGB(255, 210, 235)
-    bfLbl.TextSize = 8
-    bfLbl.Font = Enum.Font.GothamBold
-    bfLbl.TextWrapped = true
-    bfLbl.BackgroundColor3 = Color3.fromRGB(24, 28, 38)
-    bfLbl.BorderSizePixel = 0
-    bfLbl.Parent = Main
-    Instance.new("UICorner", bfLbl).CornerRadius = UDim.new(0, 6)
+    local puffCard = State._ui.makeCard(wp, "🍄 PUFFSHROOM HUNTER", UDim2.new(0, 386, 0, 0), UDim2.new(0, 250, 0, 244), 3)
+    local pDesc = Instance.new("TextLabel")
+    pDesc.Size = UDim2.new(1, 0, 0, 42)
+    pDesc.Position = UDim2.new(0, 0, 0, 24)
+    pDesc.Text = "Automatycznie wykrywa i niszczy Puffshroomy oraz zbiera łańcuchowe dropy (8s)."
+    pDesc.TextColor3 = Theme.TextMuted
+    pDesc.TextSize = 9
+    pDesc.Font = Enum.Font.Gotham
+    pDesc.TextWrapped = true
+    pDesc.TextXAlignment = Enum.TextXAlignment.Left
+    pDesc.BackgroundTransparency = 1
+    pDesc.ZIndex = 4
+    pDesc.Parent = puffCard
+
+    PuffBtn = makeBtn(puffCard, "🍄 PUFFSHROOM: OFF", UDim2.new(0, 0, 0, 76), UDim2.new(1, 0, 0, 46), Theme.BtnBase)
+    PuffBtn.TextSize = 10
+    PuffLbl = State._ui.makeStatusBox(puffCard, State.PuffStatus, UDim2.new(0, 0, 0, 132), UDim2.new(1, 0, 0, 84), Theme.CardStroke)
+    PuffLbl.TextSize = 10
+
+    local ovCard = State._ui.makeCard(wp, "📡 PODGLĄD AKTYWNEJ SESJI", UDim2.new(0, 0, 0, 256), UDim2.new(1, 0, 0, 128), 3)
+    local function makeMiniTile(xOff, w, cap, col)
+        local box = Instance.new("Frame")
+        box.Position = UDim2.new(0, xOff, 0, 24)
+        box.Size = UDim2.new(0, w, 0, 78)
+        box.BackgroundColor3 = Theme.GlassStatus
+        box.BackgroundTransparency = 0.25
+        box.BorderSizePixel = 0
+        box.ZIndex = 4
+        box.Parent = ovCard
+        Instance.new("UICorner", box).CornerRadius = UDim.new(0, Theme.RadiusControl)
+        local bs = Instance.new("UIStroke", box)
+        bs.Color = Theme.CardStroke
+        bs.Thickness = 1
+        bs.Transparency = 0.78
+
+        local cl = Instance.new("TextLabel")
+        cl.Size = UDim2.new(1, -16, 0, 16)
+        cl.Position = UDim2.new(0, 8, 0, 8)
+        cl.Text = cap
+        cl.TextColor3 = Theme.TextMuted
+        cl.TextSize = 9
+        cl.Font = Enum.Font.GothamBold
+        cl.TextXAlignment = Enum.TextXAlignment.Left
+        cl.BackgroundTransparency = 1
+        cl.ZIndex = 5
+        cl.Parent = box
+
+        local vl = Instance.new("TextLabel")
+        vl.Size = UDim2.new(1, -16, 0, 44)
+        vl.Position = UDim2.new(0, 8, 0, 26)
+        vl.Text = "-"
+        vl.TextColor3 = col
+        vl.TextSize = 11
+        vl.Font = Enum.Font.GothamBold
+        vl.TextWrapped = true
+        vl.TextXAlignment = Enum.TextXAlignment.Left
+        vl.BackgroundTransparency = 1
+        vl.ZIndex = 5
+        vl.Parent = box
+        return vl
+    end
+    State._ui.wFieldLbl   = makeMiniTile(0,   196, "🗺️ AKTYWNE POLE",   Theme.TextPrimary)
+    State._ui.wPlanterLbl = makeMiniTile(208, 196, "🪴 STAN PLANTERÓW", Theme.StatusMint)
+    State._ui.wWatchLbl   = makeMiniTile(416, 196, "🛡️ WATCHDOG 5M",   Theme.CardStroke)
 
     State._bloomUI = {
         drawerBtn = bDrawerBtn,
-        drawerFrame = bDrawerFrame,
-        colorBtns = cBtns,
+        drawerFrame = nil,
+        colorBtns = {},
         btn = bBtn,
         lbl = bLbl,
         fieldBtn = bfBtn,
@@ -4710,134 +5104,189 @@ do
     }
 end
 
+-- FLOATING GLASS DRAWERS (parented to Main at ZIndex 40 so never clipped by Bento cards)
+local DrawerFrame = Instance.new("ScrollingFrame")
+DrawerFrame.Size = UDim2.new(0, 350, 0, 232)
+DrawerFrame.Position = UDim2.new(0, 24, 0, 200)
+DrawerFrame.BackgroundColor3 = Theme.GlassDrawer
+DrawerFrame.BackgroundTransparency = Theme.DrawerTrans
+DrawerFrame.BorderSizePixel = 0
+DrawerFrame.ScrollBarThickness = 5
+DrawerFrame.ScrollBarImageColor3 = Theme.AccentViolet
+DrawerFrame.CanvasSize = UDim2.new(0, 0, 0, #FIELDS * 28 + 10)
+DrawerFrame.Visible = false
+DrawerFrame.Active = true
+DrawerFrame.ZIndex = 40
+DrawerFrame.Parent = Main
+Instance.new("UICorner", DrawerFrame).CornerRadius = UDim.new(0, Theme.RadiusCard)
+do
+    local s = Instance.new("UIStroke", DrawerFrame)
+    s.Color = Theme.CardStroke
+    s.Thickness = 1.2
+    s.Transparency = 0.45
+end
+
+local FieldBtns = {}
+for i, f in ipairs(FIELDS) do
+    local b = makeBtn(DrawerFrame, string.format("  [%s] %s", f.tag, f.name), UDim2.new(0, 8, 0, 6 + (i - 1) * 28), UDim2.new(1, -20, 0, 24), Theme.BtnBase)
+    b.TextSize = 10
+    b.TextXAlignment = Enum.TextXAlignment.Left
+    b.ZIndex = 41
+    FieldBtns[f.name] = { btn = b, tag = f.tag }
+end
+
+local BearDrawerFrame = Instance.new("ScrollingFrame")
+BearDrawerFrame.Size = UDim2.new(0, 302, 0, 204)
+BearDrawerFrame.Position = UDim2.new(0, 24, 0, 174)
+BearDrawerFrame.BackgroundColor3 = Theme.GlassDrawer
+BearDrawerFrame.BackgroundTransparency = Theme.DrawerTrans
+BearDrawerFrame.BorderSizePixel = 0
+BearDrawerFrame.ScrollBarThickness = 5
+BearDrawerFrame.ScrollBarImageColor3 = Theme.AccentViolet
+BearDrawerFrame.CanvasSize = UDim2.new(0, 0, 0, #QUEST_BEARS * 28 + 10)
+BearDrawerFrame.Visible = false
+BearDrawerFrame.Active = true
+BearDrawerFrame.ZIndex = 42
+BearDrawerFrame.Parent = Main
+Instance.new("UICorner", BearDrawerFrame).CornerRadius = UDim.new(0, Theme.RadiusCard)
+do
+    local s = Instance.new("UIStroke", BearDrawerFrame)
+    s.Color = Theme.CardStroke
+    s.Thickness = 1.2
+    s.Transparency = 0.45
+end
+
+local BearBtns = {}
+for i, bInfo in ipairs(QUEST_BEARS) do
+    local b = makeBtn(BearDrawerFrame, string.format("  [%s] %s (%s)", bInfo.tag, bInfo.name, bInfo.note),
+        UDim2.new(0, 8, 0, 6 + (i - 1) * 28), UDim2.new(1, -20, 0, 24), Theme.BtnBase)
+    b.TextSize = 10
+    b.TextXAlignment = Enum.TextXAlignment.Left
+    b.ZIndex = 43
+    BearBtns[bInfo.name] = { btn = b, tag = bInfo.tag, note = bInfo.note }
+end
+
+do
+    local bDrawerFrame = Instance.new("ScrollingFrame")
+    bDrawerFrame.Size = UDim2.new(0, 350, 0, 224)
+    bDrawerFrame.Position = UDim2.new(0, 24, 0, 128)
+    bDrawerFrame.BackgroundColor3 = Theme.GlassDrawer
+    bDrawerFrame.BackgroundTransparency = Theme.DrawerTrans
+    bDrawerFrame.BorderSizePixel = 0
+    bDrawerFrame.ScrollBarThickness = 5
+    bDrawerFrame.ScrollBarImageColor3 = Theme.StatusRose
+    bDrawerFrame.CanvasSize = UDim2.new(0, 0, 0, #State._bloomColors * 26 + 10)
+    bDrawerFrame.Visible = false
+    bDrawerFrame.Active = true
+    bDrawerFrame.ZIndex = 44
+    bDrawerFrame.Parent = Main
+    Instance.new("UICorner", bDrawerFrame).CornerRadius = UDim.new(0, Theme.RadiusCard)
+    local s = Instance.new("UIStroke", bDrawerFrame)
+    s.Color = Theme.CardStroke
+    s.Thickness = 1.2
+    s.Transparency = 0.45
+
+    local cBtns = {}
+    for i, cInfo in ipairs(State._bloomColors) do
+        local cb = makeBtn(bDrawerFrame, "  " .. cInfo.label,
+            UDim2.new(0, 8, 0, 6 + (i - 1) * 26), UDim2.new(1, -20, 0, 22), Theme.BtnBase)
+        cb.TextSize = 10
+        cb.TextXAlignment = Enum.TextXAlignment.Left
+        cb.ZIndex = 45
+        cBtns[cInfo.name] = { btn = cb, label = cInfo.label }
+    end
+    State._bloomUI.drawerFrame = bDrawerFrame
+    State._bloomUI.colorBtns = cBtns
+end
+
+-- PERFORMANCE PAGE: Glassmorphic Bento Grid
 do
     local pFrame = Instance.new("Frame")
-    pFrame.Size = UDim2.new(1, -16, 1, -58)
-    pFrame.Position = UDim2.new(0, 8, 0, 34)
-    pFrame.BackgroundColor3 = Color3.fromRGB(18, 20, 28)
-    pFrame.BorderSizePixel = 0
+    pFrame.Size = UDim2.new(1, -24, 1, -92)
+    pFrame.Position = UDim2.new(0, 12, 0, 62)
+    pFrame.BackgroundTransparency = 1
     pFrame.Visible = false
     pFrame.ZIndex = 20
     pFrame.Parent = Main
+    State._ui.pages.perf = pFrame
 
-    local hero = Instance.new("Frame")
-    hero.Size = UDim2.new(1, 0, 0, 74)
-    hero.BackgroundColor3 = Color3.fromRGB(28, 25, 18)
-    hero.BorderSizePixel = 0
-    hero.ZIndex = 21
-    hero.Parent = pFrame
-    Instance.new("UICorner", hero).CornerRadius = UDim.new(0, 8)
-    local hs = Instance.new("UIStroke", hero)
-    hs.Color = Color3.fromRGB(245, 190, 55)
-    hs.Thickness = 1.4
-
-    local heroSub = Instance.new("TextLabel")
-    heroSub.Size = UDim2.new(1, -12, 0, 16)
-    heroSub.Position = UDim2.new(0, 6, 0, 6)
-    heroSub.Text = "🍯 ŚREDNIA MIODU NA GODZINĘ (HONEY / H)"
-    heroSub.TextColor3 = Color3.fromRGB(235, 200, 120)
-    heroSub.TextSize = 10
-    heroSub.Font = Enum.Font.GothamBold
-    heroSub.BackgroundTransparency = 1
-    heroSub.ZIndex = 22
-    heroSub.Parent = hero
+    local hero, hs = State._ui.makeCard(pFrame, "🍯 ŚREDNIA MIODU / H", UDim2.new(0, 0, 0, 0), UDim2.new(0, 276, 0, 108), 21)
+    hs.Color = Theme.AccentViolet
+    hs.Transparency = 0.42
 
     local heroVal = Instance.new("TextLabel")
-    heroVal.Size = UDim2.new(1, -12, 0, 44)
-    heroVal.Position = UDim2.new(0, 6, 0, 24)
+    heroVal.Size = UDim2.new(1, 0, 0, 56)
+    heroVal.Position = UDim2.new(0, 0, 0, 24)
     heroVal.Text = "+0 / h"
-    heroVal.TextColor3 = Color3.fromRGB(255, 215, 65)
-    heroVal.TextSize = 27
+    heroVal.TextColor3 = Theme.StatusAmber
+    heroVal.TextSize = 28
     heroVal.Font = Enum.Font.GothamBlack
+    heroVal.TextXAlignment = Enum.TextXAlignment.Left
     heroVal.BackgroundTransparency = 1
     heroVal.ZIndex = 22
     heroVal.Parent = hero
 
-    local function makeStatCard(xScale, xOff, titleTxt, accent)
-        local c = Instance.new("Frame")
-        c.Size = UDim2.new(0.333, -4, 0, 52)
-        c.Position = UDim2.new(xScale, xOff, 0, 80)
-        c.BackgroundColor3 = Color3.fromRGB(26, 28, 40)
-        c.BorderSizePixel = 0
-        c.ZIndex = 21
-        c.Parent = pFrame
-        Instance.new("UICorner", c).CornerRadius = UDim.new(0, 7)
-
-        local tLbl = Instance.new("TextLabel")
-        tLbl.Size = UDim2.new(1, -6, 0, 16)
-        tLbl.Position = UDim2.new(0, 3, 0, 4)
-        tLbl.Text = titleTxt
-        tLbl.TextColor3 = Color3.fromRGB(165, 175, 205)
-        tLbl.TextSize = 9
-        tLbl.Font = Enum.Font.GothamBold
-        tLbl.BackgroundTransparency = 1
-        tLbl.ZIndex = 22
-        tLbl.Parent = c
-
+    local function makeStatCard(xPos, titleTxt, accent)
+        local c = State._ui.makeCard(pFrame, titleTxt, UDim2.new(0, xPos, 0, 0), UDim2.new(0, 108, 0, 108), 21)
         local vLbl = Instance.new("TextLabel")
-        vLbl.Size = UDim2.new(1, -6, 0, 26)
-        vLbl.Position = UDim2.new(0, 3, 0, 22)
+        vLbl.Size = UDim2.new(1, 0, 0, 52)
+        vLbl.Position = UDim2.new(0, 0, 0, 26)
         vLbl.Text = "0"
         vLbl.TextColor3 = accent
-        vLbl.TextSize = 13
-        vLbl.Font = Enum.Font.GothamBold
+        vLbl.TextSize = 15
+        vLbl.Font = Enum.Font.GothamBlack
+        vLbl.TextWrapped = true
+        vLbl.TextXAlignment = Enum.TextXAlignment.Left
         vLbl.BackgroundTransparency = 1
         vLbl.ZIndex = 22
         vLbl.Parent = c
         return vLbl
     end
 
-    local timeLbl = makeStatCard(0, 0, "⏱️ CZAS SESJI", Color3.fromRGB(190, 220, 255))
-    local totLbl  = makeStatCard(0.333, 2, "💰 ZDOBYTY MIÓD", Color3.fromRGB(130, 245, 155))
-    local minLbl  = makeStatCard(0.666, 4, "⚡ MIÓD / MIN", Color3.fromRGB(115, 225, 255))
+    local timeLbl = makeStatCard(288, "⏱️ SESJA",     Theme.TextPrimary)
+    local totLbl  = makeStatCard(408, "💰 ZDOBYTO",   Theme.StatusMint)
+    local minLbl  = makeStatCard(528, "⚡ MIÓD / M",  Theme.CardStroke)
 
-    local hdrLbl = Instance.new("TextLabel")
-    hdrLbl.Size = UDim2.new(1, -78, 0, 22)
-    hdrLbl.Position = UDim2.new(0, 2, 0, 138)
-    hdrLbl.Text = "🎒 PRZYBYŁE ITEMY  (Łącznie | /min | /h)"
-    hdrLbl.TextColor3 = Color3.fromRGB(220, 225, 245)
-    hdrLbl.TextSize = 10
-    hdrLbl.Font = Enum.Font.GothamBold
-    hdrLbl.TextXAlignment = Enum.TextXAlignment.Left
-    hdrLbl.BackgroundTransparency = 1
-    hdrLbl.ZIndex = 21
-    hdrLbl.Parent = pFrame
+    local listCard = State._ui.makeCard(pFrame, "🎒 PRZYBYŁE ITEMY  (Łącznie | /min | /h)", UDim2.new(0, 0, 0, 120), UDim2.new(1, 0, 0, 264), 21)
 
-    local resetBtn = makeBtn(pFrame, "🔄 Reset", UDim2.new(1, -74, 0, 138), UDim2.new(0, 74, 0, 22), Color3.fromRGB(155, 70, 55))
+    local resetBtn = makeBtn(listCard, "🔄 Reset", UDim2.new(1, -84, 0, -4), UDim2.new(0, 84, 0, 24), Theme.StatusDanger)
     resetBtn.TextSize = 10
-    resetBtn.ZIndex = 22
+    resetBtn.ZIndex = 23
+    State._ui.setBtnTheme(resetBtn, "reset", Theme.StatusDanger, Color3.fromRGB(245, 78, 88), Theme.StatusDanger, 0.45)
 
     local scroll = Instance.new("ScrollingFrame")
-    scroll.Size = UDim2.new(1, 0, 1, -166)
-    scroll.Position = UDim2.new(0, 0, 0, 166)
-    scroll.BackgroundColor3 = Color3.fromRGB(22, 24, 34)
+    scroll.Size = UDim2.new(1, 0, 1, -26)
+    scroll.Position = UDim2.new(0, 0, 0, 26)
+    scroll.BackgroundColor3 = Theme.GlassStatus
+    scroll.BackgroundTransparency = 0.35
     scroll.BorderSizePixel = 0
     scroll.ScrollBarThickness = 5
+    scroll.ScrollBarImageColor3 = Theme.AccentViolet
     scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
-    scroll.ZIndex = 21
-    scroll.Parent = pFrame
-    Instance.new("UICorner", scroll).CornerRadius = UDim.new(0, 8)
+    scroll.ZIndex = 22
+    scroll.Parent = listCard
+    Instance.new("UICorner", scroll).CornerRadius = UDim.new(0, Theme.RadiusControl)
 
     local layout = Instance.new("UIListLayout", scroll)
     layout.SortOrder = Enum.SortOrder.LayoutOrder
-    layout.Padding = UDim.new(0, 4)
+    layout.Padding = UDim.new(0, 6)
 
     local pad = Instance.new("UIPadding", scroll)
-    pad.PaddingTop = UDim.new(0, 5)
-    pad.PaddingLeft = UDim.new(0, 5)
-    pad.PaddingRight = UDim.new(0, 8)
-    pad.PaddingBottom = UDim.new(0, 5)
+    pad.PaddingTop = UDim.new(0, 6)
+    pad.PaddingLeft = UDim.new(0, 6)
+    pad.PaddingRight = UDim.new(0, 10)
+    pad.PaddingBottom = UDim.new(0, 6)
 
     local emptyLbl = Instance.new("TextLabel")
-    emptyLbl.Size = UDim2.new(1, -16, 0, 48)
-    emptyLbl.Position = UDim2.new(0, 8, 0, 22)
+    emptyLbl.Size = UDim2.new(1, -16, 0, 56)
+    emptyLbl.Position = UDim2.new(0, 8, 0, 32)
     emptyLbl.Text = "Brak przybyłych itemów w tej sesji.\nZbieraj pyłek, tokeny, moby lub plantery!"
-    emptyLbl.TextColor3 = Color3.fromRGB(145, 155, 185)
+    emptyLbl.TextColor3 = Theme.TextMuted
     emptyLbl.TextSize = 11
     emptyLbl.Font = Enum.Font.GothamMedium
     emptyLbl.TextWrapped = true
     emptyLbl.BackgroundTransparency = 1
-    emptyLbl.ZIndex = 22
+    emptyLbl.ZIndex = 23
     emptyLbl.Parent = scroll
 
     State._perf.ui.frame = pFrame
@@ -4855,15 +5304,26 @@ State._perf.render = function()
     local ui = p.ui
     if not ui.frame then return end
 
-    local isPerf = (p.tab == "perf")
-    ui.frame.Visible = isPerf
-    if ui.farmTabBtn then
-        ui.farmTabBtn.BackgroundColor3 = isPerf and Color3.fromRGB(45, 50, 68) or Color3.fromRGB(55, 130, 75)
+    local activeTab = p.tab or "farm"
+    if State._ui.tabActive ~= activeTab then
+        State._ui.tabActive = activeTab
+        for key, pg in pairs(State._ui.pages) do
+            pg.Visible = (key == activeTab)
+        end
+        for key, tInfo in pairs(State._ui.tabBtns) do
+            local isSel = (key == activeTab)
+            State._ui.tween(tInfo.btn, Theme.TweenMed, {
+                TextColor3 = isSel and Theme.TextPrimary or Theme.TextMuted,
+            })
+            if isSel and State._ui.tabPill then
+                State._ui.tween(State._ui.tabPill, Theme.TweenMed, {
+                    Position = UDim2.new(0, tInfo.x, 0.5, -12),
+                    Size = UDim2.new(0, tInfo.w, 0, 24),
+                })
+            end
+        end
     end
-    if ui.perfTabBtn then
-        ui.perfTabBtn.BackgroundColor3 = isPerf and Color3.fromRGB(185, 130, 35) or Color3.fromRGB(45, 50, 68)
-    end
-    if not isPerf then return end
+    if activeTab ~= "perf" then return end
 
     local elapsedSec = p.ready and math.max(1, os.clock() - p.startedAt) or 0
     local rateSec = p.ready and math.max(3, elapsedSec) or 1
@@ -4893,35 +5353,40 @@ State._perf.render = function()
         local r = p.rowMap[entry.key]
         if not r then
             local rf = Instance.new("Frame")
-            rf.Size = UDim2.new(1, 0, 0, 24)
-            rf.BackgroundColor3 = Color3.fromRGB(30, 34, 48)
+            rf.Size = UDim2.new(1, 0, 0, 26)
+            rf.BackgroundColor3 = Theme.BtnBase
+            rf.BackgroundTransparency = 0.28
             rf.BorderSizePixel = 0
-            rf.ZIndex = 22
+            rf.ZIndex = 23
             rf.Parent = ui.scroll
-            Instance.new("UICorner", rf).CornerRadius = UDim.new(0, 5)
+            Instance.new("UICorner", rf).CornerRadius = UDim.new(0, 7)
+            local rs = Instance.new("UIStroke", rf)
+            rs.Color = Theme.CardStroke
+            rs.Thickness = 1
+            rs.Transparency = 0.80
 
             local nl = Instance.new("TextLabel")
-            nl.Size = UDim2.new(0.45, -6, 1, 0)
-            nl.Position = UDim2.new(0, 6, 0, 0)
+            nl.Size = UDim2.new(0.46, -8, 1, 0)
+            nl.Position = UDim2.new(0, 8, 0, 0)
             nl.Text = p.prettyItemName(entry.key)
-            nl.TextColor3 = Color3.fromRGB(235, 240, 255)
+            nl.TextColor3 = Theme.TextPrimary
             nl.TextSize = 10
             nl.Font = Enum.Font.GothamBold
             nl.TextXAlignment = Enum.TextXAlignment.Left
             nl.TextTruncate = Enum.TextTruncate.AtEnd
             nl.BackgroundTransparency = 1
-            nl.ZIndex = 23
+            nl.ZIndex = 24
             nl.Parent = rf
 
             local vl = Instance.new("TextLabel")
-            vl.Size = UDim2.new(0.55, -6, 1, 0)
-            vl.Position = UDim2.new(0.45, 0, 0, 0)
-            vl.TextColor3 = Color3.fromRGB(145, 245, 175)
+            vl.Size = UDim2.new(0.54, -8, 1, 0)
+            vl.Position = UDim2.new(0.46, 0, 0, 0)
+            vl.TextColor3 = Theme.StatusMint
             vl.TextSize = 9
             vl.Font = Enum.Font.GothamBold
             vl.TextXAlignment = Enum.TextXAlignment.Right
             vl.BackgroundTransparency = 1
-            vl.ZIndex = 23
+            vl.ZIndex = 24
             vl.Parent = rf
 
             r = { frame = rf, valLbl = vl }
@@ -4938,98 +5403,117 @@ State._perf.render = function()
             p.rowMap[k] = nil
         end
     end
-    ui.scroll.CanvasSize = UDim2.new(0, 0, 0, #sorted * 28 + 12)
+    ui.scroll.CanvasSize = UDim2.new(0, 0, 0, #sorted * 32 + 12)
 end
 
 local Footer = Instance.new("TextLabel")
-Footer.Size = UDim2.new(1, -20, 0, 18)
-Footer.Position = UDim2.new(0, 10, 1, -22)
-Footer.Text = "[–] Minimalizuj • [End] Wyłącz • [Right Ctrl] Ukryj"
-Footer.TextColor3 = Color3.fromRGB(130, 140, 165)
+Footer.Size = UDim2.new(1, -24, 0, 18)
+Footer.Position = UDim2.new(0, 12, 1, -24)
+Footer.Text = "[–] Minimalizuj • [End] Wyłącz • [Right Ctrl] Ukryj  |  🛡️ Watchdog 5m"
+Footer.TextColor3 = Theme.TextMuted
 Footer.TextSize = 9
-Footer.Font = Enum.Font.Gotham
+Footer.Font = Enum.Font.GothamMedium
+Footer.TextXAlignment = Enum.TextXAlignment.Left
 Footer.BackgroundTransparency = 1
+Footer.ZIndex = 4
 Footer.Parent = Main
 
 local function refreshUI()
     local pol, cap, hon = getCoreStats()
-    local pct = math.floor((pol / math.max(1, cap)) * 100 + 0.5)
-    StatsLbl.Text = string.format("Plecak: %s / %s (%d%%) | Miód: %s | Oddane Q: %d",
-        formatNum(pol), formatNum(cap), pct, formatNum(hon), State.QuestsDone)
+    local ratio = math.clamp(pol / math.max(1, cap), 0, 1)
+    local pct = math.floor(ratio * 100 + 0.5)
+    StatsLbl.Text = string.format("Plecak: %s / %s  |  Miód: %s  |  Oddane Q: %d",
+        formatNum(pol), formatNum(cap), formatNum(hon), State.QuestsDone)
+    if State._ui.pctBadge then
+        State._ui.pctBadge.Text = pct .. "%"
+        State._ui.pctBadge.TextColor3 = (pct >= 90) and Theme.StatusAmber or Theme.StatusMint
+    end
+    if State._ui.polFill then
+        State._ui.polFill.Size = UDim2.new(ratio, 0, 1, 0)
+        State._ui.polFill.BackgroundColor3 = (pct >= 90) and Theme.StatusMint or Theme.AccentViolet
+    end
+
     StatusBox.Text = State.Status
     QuestLbl.Text = State.QuestStatus
     PlanterLbl.Text = State.PlanterStatus
     SproutLbl.Text = State.SproutStatus
     PuffLbl.Text = State.PuffStatus
     if State._bloomUI.lbl then State._bloomUI.lbl.Text = State.BloomStatus end
+    if State._ui.wFieldLbl then State._ui.wFieldLbl.Text = tostring(State.SelectedField) end
+    if State._ui.wPlanterLbl then State._ui.wPlanterLbl.Text = tostring(State.PlanterStatus) end
+    if State._ui.wWatchLbl then
+        local wd = State._watchdog
+        local idleRem = (wd and wd.armed) and math.max(0, math.ceil(300 - (os.clock() - wd.lastActAt))) or 300
+        State._ui.wWatchLbl.Text = string.format("Aktywny (%ds) • Resety: %d", idleRem, wd and wd.resets or 0)
+    end
 
     DrawerBtn.Text = string.format("🗺️ Kraina: %s  %s", State.SelectedField, State.DrawerOpen and "▲" or "▼")
     DrawerFrame.Visible = State.DrawerOpen
-
     for name, info in pairs(FieldBtns) do
         local sel = (State.SelectedField == name)
-        info.btn.Text = string.format(" %s [%s] %s", sel and "▶" or " ", info.tag, name)
-        info.btn.BackgroundColor3 = sel and Color3.fromRGB(50, 130, 85) or Color3.fromRGB(38, 44, 58)
+        info.btn.Text = string.format(" %s [%s] %s", sel and "●" or " ", info.tag, name)
+        State._ui.setBtnTheme(info.btn, sel and "on" or "off",
+            sel and Theme.AccentViolet or Theme.BtnBase,
+            sel and Theme.AccentHover or Theme.BtnHover,
+            Theme.CardStroke, sel and 0.30 or 0.78)
     end
 
     BearDrawerBtn.Text = string.format("🐻 Miś: %s  %s", State.SelectedQuestBear, State.BearDrawerOpen and "▲" or "▼")
     BearDrawerFrame.Visible = State.BearDrawerOpen
     for name, info in pairs(BearBtns) do
         local sel = (State.SelectedQuestBear == name)
-        info.btn.Text = string.format(" %s [%s] %s (%s)", sel and "▶" or " ", info.tag, name, info.note)
-        info.btn.BackgroundColor3 = sel and Color3.fromRGB(155, 105, 42) or Color3.fromRGB(40, 44, 58)
+        info.btn.Text = string.format(" %s [%s] %s (%s)", sel and "●" or " ", info.tag, name, info.note)
+        State._ui.setBtnTheme(info.btn, sel and "on" or "off",
+            sel and Theme.AccentViolet or Theme.BtnBase,
+            sel and Theme.AccentHover or Theme.BtnHover,
+            Theme.CardStroke, sel and 0.30 or 0.78)
     end
 
     if State._bloomUI.drawerBtn then
-        State._bloomUI.drawerBtn.Text = string.format("🌸 Kolor Blooma: %s  %s", State.SelectedBloomColor, State.BloomDrawerOpen and "▼" or "▲")
+        State._bloomUI.drawerBtn.Text = string.format("🌸 Kolor Blooma: %s  %s", State.SelectedBloomColor, State.BloomDrawerOpen and "▲" or "▼")
         State._bloomUI.drawerFrame.Visible = State.BloomDrawerOpen
         for name, info in pairs(State._bloomUI.colorBtns) do
             local sel = (State.SelectedBloomColor == name)
-            info.btn.Text = string.format(" %s %s", sel and "▶" or " ", info.label)
-            info.btn.BackgroundColor3 = sel and Color3.fromRGB(165, 65, 135) or Color3.fromRGB(40, 40, 56)
+            info.btn.Text = string.format(" %s %s", sel and "●" or " ", info.label)
+            State._ui.setBtnTheme(info.btn, sel and "on" or "off",
+                sel and Theme.AccentViolet or Theme.BtnBase,
+                sel and Theme.AccentHover or Theme.BtnHover,
+                Theme.CardStroke, sel and 0.30 or 0.78)
         end
     end
 
     FarmBtn.Text = State.AutoFarm and "⏸️ AUTO FARM: ON" or "🌾 AUTO FARM: OFF"
-    FarmBtn.BackgroundColor3 = State.AutoFarm and Color3.fromRGB(185, 65, 45) or Color3.fromRGB(45, 140, 65)
+    State._ui.setBtnTheme(FarmBtn, State.AutoFarm and "on" or "off",
+        State.AutoFarm and Theme.StatusMintDark or Theme.AccentViolet,
+        State.AutoFarm and Color3.fromRGB(30, 74, 62) or Theme.AccentHover,
+        State.AutoFarm and Theme.StatusMint or Theme.CardStroke,
+        State.AutoFarm and 0.25 or 0.40)
 
-    ConvBtn.Text = State.AutoConvert and "🍯 AUTO CONVERT: ON" or "🍯 AUTO CONVERT: OFF"
-    ConvBtn.BackgroundColor3 = State.AutoConvert and Color3.fromRGB(185, 125, 30) or Color3.fromRGB(65, 70, 85)
+    local function syncPill(btn, on, onText, offText, onCol, onStroke)
+        btn.Text = on and onText or offText
+        State._ui.setBtnTheme(btn, on and "on" or "off",
+            on and (onCol or Theme.AccentViolet) or Theme.BtnBase,
+            on and Theme.AccentHover or Theme.BtnHover,
+            on and (onStroke or Theme.CardStroke) or Theme.CardStroke,
+            on and 0.32 or 0.76)
+    end
 
-    TokBtn.Text = State.CollectTokens and "🪙 TOKENY: ON" or "🪙 TOKENY: OFF"
-    TokBtn.BackgroundColor3 = State.CollectTokens and Color3.fromRGB(45, 115, 155) or Color3.fromRGB(65, 70, 85)
-
-    QuestBtn.Text = State.AutoQuest and ("📜 AUTO QUEST (" .. State.SelectedQuestBear .. "): ON") or "📜 AUTO QUEST: OFF"
-    QuestBtn.BackgroundColor3 = State.AutoQuest and Color3.fromRGB(45, 130, 185) or Color3.fromRGB(65, 70, 85)
-
-    AttachBtn.Text = State.AutoAttach and "🔄 AUTO ATTACH: ON" or "🔄 AUTO ATTACH: OFF"
-    AttachBtn.BackgroundColor3 = State.AutoAttach and Color3.fromRGB(40, 125, 115) or Color3.fromRGB(65, 70, 85)
-
-    ClaimHiveBtn.Text = State.AutoClaimHive and "🏠 CLAIM HIVE: ON" or "🏠 CLAIM HIVE: OFF"
-    ClaimHiveBtn.BackgroundColor3 = State.AutoClaimHive and Color3.fromRGB(50, 130, 85) or Color3.fromRGB(65, 70, 85)
-
-    AllTokensBtn.Text = State.AllTokens and "🧲 ALL TOKENS: ON" or "🧲 ALL TOKENS: OFF"
-    AllTokensBtn.BackgroundColor3 = State.AllTokens and Color3.fromRGB(165, 105, 35) or Color3.fromRGB(65, 70, 85)
-
-    WealthClockBtn.Text = State.AutoWealthClock and "⏰ WEALTH CLOCK: ON" or "⏰ WEALTH CLOCK: OFF"
-    WealthClockBtn.BackgroundColor3 = State.AutoWealthClock and Color3.fromRGB(155, 130, 35) or Color3.fromRGB(65, 70, 85)
-
-    PlantersBtn.Text = State.AutoPlanters and "🪴 PLANTERS: ON" or "🪴 PLANTERS: OFF"
-    PlantersBtn.BackgroundColor3 = State.AutoPlanters and Color3.fromRGB(55, 145, 75) or Color3.fromRGB(65, 70, 85)
-
-    SproutBtn.Text = State.AutoSprout and "🌱 AUTO SPROUT: ON" or "🌱 AUTO SPROUT: OFF"
-    SproutBtn.BackgroundColor3 = State.AutoSprout and Color3.fromRGB(45, 160, 105) or Color3.fromRGB(65, 70, 85)
-
-    PuffBtn.Text = State.AutoPuffshroom and "🍄 PUFFSHROOM: ON" or "🍄 PUFFSHROOM: OFF"
-    PuffBtn.BackgroundColor3 = State.AutoPuffshroom and Color3.fromRGB(155, 75, 185) or Color3.fromRGB(65, 70, 85)
+    syncPill(ConvBtn,        State.AutoConvert,     "🍯 CONVERT: ON",     "🍯 CONVERT: OFF")
+    syncPill(TokBtn,         State.CollectTokens,   "🪙 TOKENY: ON",      "🪙 TOKENY: OFF")
+    syncPill(AttachBtn,      State.AutoAttach,      "🔄 ATTACH: ON",      "🔄 ATTACH: OFF")
+    syncPill(ClaimHiveBtn,   State.AutoClaimHive,   "🏠 HIVE: ON",        "🏠 HIVE: OFF", Theme.StatusMintDark, Theme.StatusMint)
+    syncPill(AllTokensBtn,   State.AllTokens,       "🧲 ALL TOK: ON",     "🧲 ALL TOK: OFF")
+    syncPill(WealthClockBtn, State.AutoWealthClock, "⏰ WEALTH: ON",      "⏰ WEALTH: OFF")
+    syncPill(QuestBtn,       State.AutoQuest,       "📜 AUTO QUEST (" .. State.SelectedQuestBear .. "): ON", "📜 AUTO QUEST: OFF")
+    syncPill(PlantersBtn,    State.AutoPlanters,    "🪴 PLANTERS: ON",    "🪴 PLANTERS: OFF", Theme.StatusMintDark, Theme.StatusMint)
+    syncPill(SproutBtn,      State.AutoSprout,      "🌱 AUTO SPROUT: ON", "🌱 AUTO SPROUT: OFF", Theme.StatusMintDark, Theme.StatusMint)
+    syncPill(PuffBtn,        State.AutoPuffshroom,  "🍄 PUFFSHROOM: ON",  "🍄 PUFFSHROOM: OFF")
 
     if State._bloomUI.btn then
-        State._bloomUI.btn.Text = State.AutoBloom and "🌸 BLOOM PETALS: ON" or "🌸 BLOOM PETALS: OFF"
-        State._bloomUI.btn.BackgroundColor3 = State.AutoBloom and Color3.fromRGB(185, 65, 145) or Color3.fromRGB(65, 70, 85)
+        syncPill(State._bloomUI.btn, State.AutoBloom, "🌸 BLOOM PETALS: ON", "🌸 BLOOM PETALS: OFF")
     end
     if State._bloomUI.fieldBtn then
-        State._bloomUI.fieldBtn.Text = State.BloomsOnField and "🌺 BLOOMS FIELD: ON" or "🌺 BLOOMS FIELD: OFF"
-        State._bloomUI.fieldBtn.BackgroundColor3 = State.BloomsOnField and Color3.fromRGB(195, 80, 125) or Color3.fromRGB(65, 70, 85)
+        syncPill(State._bloomUI.fieldBtn, State.BloomsOnField, "🌺 BLOOMS FIELD: ON", "🌺 BLOOMS FIELD: OFF")
     end
     if State._bloomUI.fieldLbl then
         State._bloomUI.fieldLbl.Text = State.BloomsOnFieldStatus
@@ -5066,13 +5550,25 @@ local function shutdownAll()
 end
 _G.__BSS_SCRIPT_SHUTDOWN = shutdownAll
 
-MinBtn.MouseButton1Click:Connect(function() Main.Visible = false; Pill.Visible = true; State.Minimized = true; saveConfig(true) end)
-Pill.MouseButton1Click:Connect(function() Pill.Visible = false; Main.Visible = true; State.Minimized = false; saveConfig(true) end)
+MinBtn.MouseButton1Click:Connect(function() State._ui.setMinimized(true) end)
+Pill.MouseButton1Click:Connect(function() State._ui.setMinimized(false) end)
 CloseBtn.MouseButton1Click:Connect(shutdownAll)
 
 if State._perf.ui.farmTabBtn then
     State._perf.ui.farmTabBtn.MouseButton1Click:Connect(function()
         State._perf.tab = "farm"
+        State.DrawerOpen = false
+        State.BearDrawerOpen = false
+        State.BloomDrawerOpen = false
+        refreshUI()
+    end)
+end
+if State._perf.ui.worldTabBtn then
+    State._perf.ui.worldTabBtn.MouseButton1Click:Connect(function()
+        State._perf.tab = "world"
+        State.DrawerOpen = false
+        State.BearDrawerOpen = false
+        State.BloomDrawerOpen = false
         refreshUI()
     end)
 end
@@ -5329,10 +5825,7 @@ addConn(UserInputService.InputBegan:Connect(function(inp, gp)
         shutdownAll()
     elseif inp.KeyCode == Enum.KeyCode.RightControl then
         if Main and Main.Parent then
-            Main.Visible = not Main.Visible
-            Pill.Visible = not Main.Visible
-            State.Minimized = not Main.Visible
-            saveConfig(true)
+            State._ui.setMinimized(Main.Visible)
         end
     end
 end))
