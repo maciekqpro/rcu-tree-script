@@ -134,6 +134,7 @@ local State = {
     AutoPlanters      = true,
     AutoSprout        = true,
     AutoPuffshroom    = false,
+    AutoMeteor        = false,
     AutoBloom         = false,
     BloomsOnField     = false,
     SelectedBloomColor = "Any",
@@ -154,6 +155,7 @@ local State = {
     PlanterStatus     = "Plantery: Skanuję...",
     SproutStatus      = "Sprouty: Szukam...",
     PuffStatus        = "Puffshroom: OFF",
+    MeteorStatus      = "Meteor: OFF",
     BloomStatus       = "Bloom: OFF",
     BloomsOnFieldStatus = "Blooms Field: OFF",
     ConvertedRuns     = 0,
@@ -179,6 +181,7 @@ State._bloomColors = {
     { name = "Scarlet",    label = "Scarlet (Szkarł.)",rgb = Color3.fromRGB(175, 20, 40) },
 }
 State._bloom = { busy = false, mode = "global", model = nil, field = nil, pos = nil, sweepPos = nil, sweepUntil = 0 }
+State._meteor = { busy = false, target = nil, targetPos = nil, field = nil, waitStart = 0, lootUntil = 0, lootPos = nil, hits = 0, ignored = {} }
 State._bloomUI = {}
 State._ui = { btnMeta = {}, tabs = {}, pages = {} }
 State._planterCache = { owned = {}, foreign = {} }
@@ -236,6 +239,7 @@ local function saveConfig(activeFlag)
             autoPlanters      = State.AutoPlanters == true,
             autoSprout        = State.AutoSprout == true,
             autoPuffshroom    = State.AutoPuffshroom == true,
+            autoMeteor        = State.AutoMeteor == true,
             autoBloom         = State.AutoBloom == true,
             bloomsOnField     = State.BloomsOnField == true,
             selectedBloomColor = State.SelectedBloomColor,
@@ -273,6 +277,7 @@ local function loadConfig()
     if type(dec.autoPlanters) == "boolean" then State.AutoPlanters = dec.autoPlanters end
     if type(dec.autoSprout) == "boolean" then State.AutoSprout = dec.autoSprout end
     if type(dec.autoPuffshroom) == "boolean" then State.AutoPuffshroom = dec.autoPuffshroom end
+    if type(dec.autoMeteor) == "boolean" then State.AutoMeteor = dec.autoMeteor end
     if type(dec.autoBloom) == "boolean" then State.AutoBloom = dec.autoBloom end
     if type(dec.bloomsOnField) == "boolean" then State.BloomsOnField = dec.bloomsOnField end
     if type(dec.selectedBloomColor) == "string" then
@@ -314,11 +319,11 @@ local PlanterInterruptAt = 0
 local setCollectorActive = function() end
 
 local function isFarmingActive()
-    return State.AutoFarm or State.AutoQuest or BusyWithSprout or PuffState.busy or State._bloom.busy
+    return State.AutoFarm or State.AutoQuest or BusyWithSprout or PuffState.busy or State._meteor.busy or State._bloom.busy
 end
 
 local function isAnyLoopActive()
-    return State.AutoFarm or State.ForceConvert or State.AutoQuest or State.AutoWealthClock or State.AutoPlanters or State.AutoSprout or State.AutoPuffshroom or State.AutoBloom or State.BloomsOnField or BusyWithPlanter or BusyWithSprout or PuffState.busy or State._bloom.busy or ClaimingHiveNow
+    return State.AutoFarm or State.ForceConvert or State.AutoQuest or State.AutoWealthClock or State.AutoPlanters or State.AutoSprout or State.AutoPuffshroom or State.AutoMeteor or State.AutoBloom or State.BloomsOnField or BusyWithPlanter or BusyWithSprout or PuffState.busy or State._meteor.busy or State._bloom.busy or ClaimingHiveNow
 end
 
 -- ============================================================================
@@ -3885,6 +3890,280 @@ State._bloom.sweepLoop = function()
     end
 end
 
+-- ============================================================================
+-- AUTO METEOR SHOWER (LOCK 1 CIRCLE -> WAIT FOR HIT -> 2S FAST TOKEN LOOT)
+-- ============================================================================
+State._meteor.getPos = function(obj)
+    if not obj or not obj.Parent then return nil end
+    if obj:IsA("BasePart") then return obj.Position end
+    local pp = obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)
+    if pp then return pp.Position end
+    local okP, cf = pcall(function() return obj:GetPivot() end)
+    if okP and cf then return cf.Position end
+    return nil
+end
+
+State._meteor.isCircleAlive = function(obj)
+    if not (obj and obj.Parent) then return false end
+    if obj:IsA("BasePart") then
+        local okT, tr = pcall(function() return obj.Transparency end)
+        if okT and tr >= 0.98 then return false end
+    end
+    return true
+end
+
+State._meteor.isMeteorDisk = function(obj, hasMeteorObj)
+    if not (obj and obj.Parent and (obj:IsA("BasePart") or obj:IsA("Model"))) then return false end
+    local low = obj.Name:lower()
+    if low:find("meteordisk", 1, true) or low:find("meteortarget", 1, true) or low:find("meteorwarning", 1, true) or low:find("meteorring", 1, true) then
+        return true
+    end
+    if obj.Name ~= "WarningDisk" then return false end
+    if obj:IsA("BasePart") then
+        -- Filter out Coconut Crab warning disks (greenish) and pure red hazards
+        local c = obj.Color
+        local bc = ""
+        pcall(function() bc = obj.BrickColor.Name:lower() end)
+        if bc:find("green", 1, true) or bc:find("lime", 1, true) then return false end
+        if bc:find("violet", 1, true) or bc:find("purple", 1, true) or bc:find("magenta", 1, true)
+            or bc:find("indigo", 1, true) or bc:find("lavender", 1, true) or bc:find("plum", 1, true)
+            or bc:find("lilac", 1, true) or bc:find("pink", 1, true) or bc:find("eggplant", 1, true)
+            or bc:find("royal", 1, true) or bc:find("amethyst", 1, true) then
+            return true
+        end
+        if c.G > c.B + 0.12 and c.G > c.R + 0.08 then return false end
+        if c.B > c.G + 0.08 then return true end
+        if hasMeteorObj and c.R > c.G + 0.08 then return true end
+    end
+    return hasMeteorObj == true
+end
+
+State._meteor.findCircle = function(unlockedBees)
+    local pFolder = workspace:FindFirstChild("Particles")
+    local hFolder = workspace:FindFirstChild("Happenings")
+    if not (pFolder or hFolder) then return nil, nil, nil end
+
+    local hasMeteorObj = false
+    if pFolder then
+        for _, ch in ipairs(pFolder:GetChildren()) do
+            if ch.Name:lower():find("meteor", 1, true) then
+                hasMeteorObj = true
+                break
+            end
+        end
+    end
+    if not hasMeteorObj and hFolder then
+        for _, ch in ipairs(hFolder:GetChildren()) do
+            if ch.Name:lower():find("meteor", 1, true) then
+                hasMeteorObj = true
+                break
+            end
+        end
+    end
+
+    local root = select(1, getCharParts())
+    local myPos = root and root.Position or Vector3.zero
+    local bestObj, bestField, bestPos, bestDist = nil, nil, nil, 999999
+
+    local nowScan = os.clock()
+    if type(State._meteor.ignored) ~= "table" then State._meteor.ignored = {} end
+    for k, exp in pairs(State._meteor.ignored) do
+        if nowScan >= exp or not k or not k.Parent then
+            State._meteor.ignored[k] = nil
+        end
+    end
+
+    local function scanFolder(folder)
+        if not folder then return end
+        for _, obj in ipairs(folder:GetChildren()) do
+            local isIgnored = State._meteor.ignored[obj] and nowScan < State._meteor.ignored[obj]
+            if not isIgnored and State._meteor.isCircleAlive(obj) and State._meteor.isMeteorDisk(obj, hasMeteorObj) then
+                local pos = State._meteor.getPos(obj)
+                if pos then
+                    local fName = getClosestFieldToPos(pos)
+                    local fPos, fSize = fName and getFieldBounds(fName)
+                    if fName and fPos and fSize and getFieldUnlockRequirement(fName) <= unlockedBees then
+                        local onField = (math.abs(pos.X - fPos.X) <= fSize.X * 0.60)
+                            and (math.abs(pos.Z - fPos.Z) <= fSize.Z * 0.60)
+                        if onField then
+                            local d = (pos - myPos).Magnitude
+                            if d < bestDist then
+                                bestDist = d
+                                bestObj = obj
+                                bestField = fName
+                                bestPos = pos
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    scanFolder(pFolder)
+    if not bestObj then scanFolder(hFolder) end
+    return bestObj, bestField, bestPos
+end
+
+State._meteor.lootLoop = function()
+    local m = State._meteor
+    local fieldName = m.field
+    local centerPos = m.lootPos or m.targetPos
+    if not (fieldName and centerPos) then return end
+
+    local fPos, fSize = getFieldBounds(fieldName)
+    local standY = (fPos and fSize) and getFieldStandY(fPos, fSize) or centerPos.Y
+    local prevT = os.clock()
+
+    while Active and State.AutoMeteor and not State.ForceConvert and not BusyWithPlanter and not BusyWithQuestAction and os.clock() < m.lootUntil do
+        local root, hum = getCharParts()
+        if not (root and hum and hum.Health > 0) then break end
+        setCollectorActive(true, hum)
+
+        local now = os.clock()
+        local dt = math.min(now - prevT, 0.033)
+        prevT = now
+        local rem = math.max(0, m.lootUntil - now)
+        local zones = getActiveDangerZones()
+
+        State.MeteorStatus = string.format("☄️ Dropy: %s (%.1fs)", tostring(fieldName), rem)
+        State.Status = string.format("☄️ Zbieram dropy z meteora: %s (%.1fs)", tostring(fieldName), rem)
+
+        local tok = select(1, findNearestAnyToken(centerPos, 32, zones))
+        if not tok and fPos and fSize then
+            tok = select(1, findNearestFieldToken(fPos, fSize, root.Position, zones))
+        end
+
+        local dest = nil
+        if tok and tok.Parent then
+            local tp = tok.Position
+            dest = Vector3.new(tp.X, standY, tp.Z)
+            if (Vector2.new(root.Position.X - dest.X, root.Position.Z - dest.Z)).Magnitude <= 3.6 then
+                RecentlyTouchedTokens[tok] = now
+            end
+        else
+            local ang = now * 6.5
+            local rSweep = 10.0
+            dest = Vector3.new(centerPos.X + math.cos(ang) * rSweep, standY, centerPos.Z + math.sin(ang) * rSweep)
+        end
+
+        if fPos and fSize then
+            dest = Vector3.new(
+                math.clamp(dest.X, fPos.X - fSize.X * 0.47, fPos.X + fSize.X * 0.47),
+                standY,
+                math.clamp(dest.Z, fPos.Z - fSize.Z * 0.47, fPos.Z + fSize.Z * 0.47)
+            )
+            if #zones > 0 then
+                dest = pushPosSafeFromDanger(dest, fPos, fSize, zones)
+                dest = Vector3.new(dest.X, standY, dest.Z)
+            end
+        end
+
+        local dVec = Vector3.new(dest.X - root.Position.X, 0, dest.Z - root.Position.Z)
+        if dVec.Magnitude > 0.5 then
+            local nxt = root.Position + dVec.Unit * math.min(dVec.Magnitude, math.min(142 * dt, 4.7))
+            State._stepTo(root, hum, Vector3.new(nxt.X, standY, nxt.Z), dest, 4.8)
+        end
+        RunService.Heartbeat:Wait()
+    end
+    State._setWalkAnim(nil, false)
+end
+
+State._meteor.step = function()
+    local m = State._meteor
+    local target = m.target
+    local fieldName = m.field
+    if not (target and fieldName) then return end
+
+    if not m.isCircleAlive(target) then
+        m.target = nil
+        m.hits = m.hits + 1
+        m.lootPos = m.targetPos
+        m.lootUntil = os.clock() + 2.0
+        m.lootLoop()
+        return
+    end
+
+    if (os.clock() - m.waitStart) >= 16.0 then
+        if m.ignored then m.ignored[target] = os.clock() + 45.0 end
+        m.target = nil
+        m.busy = false
+        return
+    end
+
+    local livePos = m.getPos(target) or m.targetPos
+    if not livePos then return end
+    m.targetPos = livePos
+    State.SelectedField = fieldName
+
+    local fPos, fSize = getFieldBounds(fieldName)
+    local standY = (fPos and fSize) and getFieldStandY(fPos, fSize) or livePos.Y
+    local standPos = Vector3.new(livePos.X, standY, livePos.Z)
+
+    local root, hum = getCharParts()
+    if not (root and hum and hum.Health > 0) then
+        State.Status = "⏳ Czekam na respawn..."
+        task.wait(0.35)
+        return
+    end
+
+    local dist2d = (Vector2.new(root.Position.X - standPos.X, root.Position.Z - standPos.Z)).Magnitude
+    if dist2d > 4.5 then
+        setCollectorActive(false)
+        State.MeteorStatus = "☄️ Lecę w okrąg: " .. tostring(fieldName)
+        State.Status = "☄️ Lecę do okręgu meteora: " .. tostring(fieldName)
+        glideToPos(standPos, 160, function()
+            return (not Active) or (not State.AutoMeteor) or State.ForceConvert or BusyWithPlanter or BusyWithQuestAction or (not m.isCircleAlive(target))
+        end)
+        if not m.isCircleAlive(target) then
+            m.target = nil
+            m.hits = m.hits + 1
+            m.lootPos = m.targetPos
+            m.lootUntil = os.clock() + 2.0
+            m.lootLoop()
+        end
+        return
+    end
+
+    -- Inside the locked circle: stand still until the meteor hits!
+    setCollectorActive(true, hum)
+    State._setPlatformStand(hum, false)
+    State._setWalkAnim(hum, false)
+    zeroVel(root)
+    local waited = 0
+    while Active and State.AutoMeteor and not State.ForceConvert and not BusyWithPlanter and not BusyWithQuestAction do
+        if not m.isCircleAlive(target) then
+            m.target = nil
+            m.hits = m.hits + 1
+            m.lootPos = m.targetPos
+            m.lootUntil = os.clock() + 2.0
+            m.lootLoop()
+            return
+        end
+        if (os.clock() - m.waitStart) >= 16.0 then
+            if m.ignored then m.ignored[target] = os.clock() + 45.0 end
+            m.target = nil
+            m.busy = false
+            return
+        end
+        local lp = m.getPos(target)
+        if lp then
+            m.targetPos = lp
+            standPos = Vector3.new(lp.X, standY, lp.Z)
+        end
+        root, hum = getCharParts()
+        if root and (Vector2.new(root.Position.X - standPos.X, root.Position.Z - standPos.Z)).Magnitude > 5.0 then
+            State._stepTo(root, hum, standPos, standPos, 4.8)
+        elseif root then
+            zeroVel(root)
+        end
+        waited = os.clock() - m.waitStart
+        State.MeteorStatus = string.format("☄️ Czekam: %s (%.1fs | #%d)", tostring(fieldName), waited, m.hits)
+        State.Status = string.format("☄️ Stoję w okręgu (%s) — czekam na meteor (%.1fs)", tostring(fieldName), waited)
+        task.wait(0.08)
+    end
+end
+
 task.spawn(function()
     local lastQuestScan = 0
     local lastWealthScan = 0
@@ -3905,7 +4184,7 @@ task.spawn(function()
 
             local pol, cap = getCoreStats()
             -- Priority 1: Convert at hive when backpack full (or forced)
-            if State.ForceConvert or ((isFarmingActive() or BusyWithSprout or PuffState.busy or State._bloom.busy) and State.AutoConvert and cap > 0 and pol >= cap * 0.99) then
+            if State.ForceConvert or ((isFarmingActive() or BusyWithSprout or PuffState.busy or State._meteor.busy or State._bloom.busy) and State.AutoConvert and cap > 0 and pol >= cap * 0.99) then
                 convertAtHive()
                 return
             end
@@ -3922,8 +4201,69 @@ task.spawn(function()
                 end
             end
 
+            -- Priority 2B: Auto Meteor Shower (1 locked circle -> wait impact -> 2s loot -> next circle)
+            if State.AutoMeteor and not BusyWithPlanter and not BusyWithQuestAction then
+                local m = State._meteor
+                local statsM = fetchPlayerStatsSafe()
+                local unlockedM = getUnlockedBeeCount(statsM)
+                if m.busy then
+                    if m.lootUntil > 0 then
+                        if os.clock() < m.lootUntil then
+                            m.lootLoop()
+                            return
+                        end
+                        m.lootUntil = 0
+                        m.lootPos = nil
+                        local nxtObj, nxtField, nxtPos = m.findCircle(unlockedM)
+                        if nxtObj and nxtField then
+                            m.target = nxtObj
+                            m.field = nxtField
+                            m.targetPos = nxtPos
+                            m.waitStart = os.clock()
+                            m.step()
+                            return
+                        end
+                        m.busy = false
+                        m.field = nil
+                        m.targetPos = nil
+                        State.SelectedField = State.SavedField or State.SelectedField
+                        State.MeteorStatus = string.format("Meteor: Szukam... (#%d)", m.hits)
+                    elseif m.target then
+                        m.step()
+                        return
+                    else
+                        m.busy = false
+                    end
+                else
+                    local cObj, cField, cPos = m.findCircle(unlockedM)
+                    if cObj and cField then
+                        m.target = cObj
+                        m.field = cField
+                        m.targetPos = cPos
+                        m.waitStart = os.clock()
+                        m.lootUntil = 0
+                        m.lootPos = nil
+                        m.busy = true
+                        m.step()
+                        return
+                    else
+                        State.MeteorStatus = string.format("Meteor: Szukam... (#%d)", m.hits)
+                    end
+                end
+            elseif not State.AutoMeteor then
+                if State._meteor.busy then
+                    State._meteor.busy = false
+                    State._meteor.target = nil
+                    State._meteor.field = nil
+                    State._meteor.targetPos = nil
+                    State._meteor.lootUntil = 0
+                    State._meteor.lootPos = nil
+                end
+                State.MeteorStatus = "Meteor: OFF"
+            end
+
             -- Priority 3: Auto Puffshroom (destroy puffshrooms -> 8s token loot while detecting chained spawns)
-            if State.AutoPuffshroom and not BusyWithPlanter and not BusyWithQuestAction and not BusyWithSprout and not State._bloom.busy then
+            if State.AutoPuffshroom and not BusyWithPlanter and not BusyWithQuestAction and not BusyWithSprout and not State._meteor.busy and not State._bloom.busy then
                 local statsP = fetchPlayerStatsSafe()
                 local unlockedP = getUnlockedBeeCount(statsP)
                 if PuffState.busy then
@@ -4014,7 +4354,7 @@ task.spawn(function()
                     b.sweepUntil = 0
                 end
 
-                if (State.AutoBloom or fieldBloomAllowed) and not (b.busy and b.mode == "quest") and not BusyWithPlanter and not BusyWithQuestAction and not BusyWithSprout and not PuffState.busy then
+                if (State.AutoBloom or fieldBloomAllowed) and not (b.busy and b.mode == "quest") and not BusyWithPlanter and not BusyWithQuestAction and not BusyWithSprout and not PuffState.busy and not State._meteor.busy then
                     local statsB = fetchPlayerStatsSafe()
                     local unlockedB = getUnlockedBeeCount(statsB)
                     if b.busy then
@@ -4096,7 +4436,7 @@ task.spawn(function()
             end
 
             -- Priority 4: Auto Sprout (farm until sprout destroyed, then collect tokens for 30s)
-            if State.AutoSprout and not BusyWithPlanter and not BusyWithQuestAction and not PuffState.busy and not State._bloom.busy then
+            if State.AutoSprout and not BusyWithPlanter and not BusyWithQuestAction and not PuffState.busy and not State._meteor.busy and not State._bloom.busy then
                 local statsS = fetchPlayerStatsSafe()
                 local unlockedS = getUnlockedBeeCount(statsS)
                 if BusyWithSprout then
@@ -4149,7 +4489,7 @@ task.spawn(function()
             end
 
             -- Priority 5: Wealth Clock outside AutoQuest (during AutoQuest it runs strictly between quests!)
-            if State.AutoWealthClock and not State.AutoQuest and not State.Converting and not State.ForceConvert and not BusyWithQuestAction and not BusyWithPlanter and not BusyWithSprout and not PuffState.busy and not State._bloom.busy and (os.clock() - lastWealthScan) >= 8.0 then
+            if State.AutoWealthClock and not State.AutoQuest and not State.Converting and not State.ForceConvert and not BusyWithQuestAction and not BusyWithPlanter and not BusyWithSprout and not PuffState.busy and not State._meteor.busy and not State._bloom.busy and (os.clock() - lastWealthScan) >= 8.0 then
                 lastWealthScan = os.clock()
                 collectWealthClockIfReady()
                 return
@@ -4320,6 +4660,9 @@ task.spawn(function()
             BusyWithPlanter = false
             BusyWithSprout = false
             PuffState.busy = false
+            State._meteor.busy = false
+            State._meteor.target = nil
+            State._meteor.lootUntil = 0
             State._bloom.busy = false
             GuiBusy = false
             State.Converting = false
@@ -4464,21 +4807,56 @@ State._ui.registerBtn = function(btn, bgCol, hoverCol, strokeCol)
         stateKey = nil,
     }
     State._ui.btnMeta[btn] = meta
-    addConn(btn.MouseEnter:Connect(function()
-        meta.hovered = true
-        State._ui.tween(btn, Theme.TweenFast, { BackgroundColor3 = meta.hover })
-        if meta.stroke then
-            State._ui.tween(meta.stroke, Theme.TweenFast, { Transparency = math.max(0.15, meta.baseStrokeTrans - 0.35) })
-        end
-    end))
-    addConn(btn.MouseLeave:Connect(function()
-        meta.hovered = false
-        State._ui.tween(btn, Theme.TweenFast, { BackgroundColor3 = meta.base })
-        if meta.stroke then
-            State._ui.tween(meta.stroke, Theme.TweenFast, { Transparency = meta.baseStrokeTrans })
-        end
-    end))
+    local hoverOk = not (UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled)
+    if hoverOk then
+        addConn(btn.MouseEnter:Connect(function()
+            meta.hovered = true
+            State._ui.tween(btn, Theme.TweenFast, { BackgroundColor3 = meta.hover })
+            if meta.stroke then
+                State._ui.tween(meta.stroke, Theme.TweenFast, { Transparency = math.max(0.15, meta.baseStrokeTrans - 0.35) })
+            end
+        end))
+        addConn(btn.MouseLeave:Connect(function()
+            meta.hovered = false
+            State._ui.tween(btn, Theme.TweenFast, { BackgroundColor3 = meta.base })
+            if meta.stroke then
+                State._ui.tween(meta.stroke, Theme.TweenFast, { Transparency = meta.baseStrokeTrans })
+            end
+        end))
+    end
     return meta
+end
+
+State._ui.makeDraggable = function(handle, targetFrame, isPill)
+    local dragging, dragInput, dragStart, startPos, moved = false, nil, nil, nil, 0
+    addConn(handle.InputBegan:Connect(function(inp)
+        if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            moved = 0
+            dragStart = inp.Position
+            startPos = targetFrame.Position
+            if isPill then State._ui.pillDragged = false end
+        end
+    end))
+    addConn(handle.InputChanged:Connect(function(inp)
+        if inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch then
+            dragInput = inp
+        end
+    end))
+    addConn(UserInputService.InputChanged:Connect(function(inp)
+        if dragging and (inp == dragInput or inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
+            local delta = inp.Position - dragStart
+            moved = math.max(moved, delta.Magnitude)
+            if isPill and moved > 8 then State._ui.pillDragged = true end
+            targetFrame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        end
+    end))
+    addConn(UserInputService.InputEnded:Connect(function(inp)
+        if dragging and (inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch) then
+            dragging = false
+            if State._ui.clampPos then pcall(State._ui.clampPos) end
+        end
+    end))
 end
 
 State._ui.setBtnTheme = function(btn, key, baseCol, hoverCol, strokeCol, strokeTrans)
@@ -4513,7 +4891,7 @@ Pill.BackgroundColor3 = Theme.GlassCard
 Pill.BackgroundTransparency = Theme.PillTrans
 Pill.BorderSizePixel = 0
 Pill.Active = true
-Pill.Draggable = true
+Pill.Draggable = false
 Pill.Visible = false
 Pill.Parent = gui
 Instance.new("UICorner", Pill).CornerRadius = UDim.new(0, Theme.RadiusPill)
@@ -4538,7 +4916,7 @@ Main.BackgroundColor3 = Color3.new(1, 1, 1)
 Main.BackgroundTransparency = Theme.WindowTrans
 Main.BorderSizePixel = 0
 Main.Active = true
-Main.Draggable = true
+Main.Draggable = false
 Main.ClipsDescendants = false
 Main.Parent = gui
 Instance.new("UICorner", Main).CornerRadius = UDim.new(0, Theme.RadiusWindow)
@@ -4599,19 +4977,39 @@ do
     })
 end
 
+State._ui.animUntil = 0
+State._ui.clampPos = function()
+    local cam = workspace.CurrentCamera
+    if not cam then return end
+    local vp = cam.ViewportSize
+    if vp.X <= 0 or vp.Y <= 0 then return end
+    local sc = State._ui.targetScale or 1
+    local mw = 660 * sc
+    local mh = 476 * sc
+    local maxMx = math.max(0, vp.X - mw - 4)
+    local maxMy = math.max(0, vp.Y - mh - 4)
+    Main.Position = UDim2.new(0, math.clamp(Main.Position.X.Offset, 4, maxMx), 0, math.clamp(Main.Position.Y.Offset, 4, maxMy))
+    local maxPx = math.max(0, vp.X - 112)
+    local maxPy = math.max(0, vp.Y - 38)
+    Pill.Position = UDim2.new(0, math.clamp(Pill.Position.X.Offset, 4, maxPx), 0, math.clamp(Pill.Position.Y.Offset, 4, maxPy))
+end
+
 local MainScale = Instance.new("UIScale", Main)
 local function updateScale()
     local cam = workspace.CurrentCamera
     if not cam then return end
     local vp = cam.ViewportSize
     local vy, vx = vp.Y, vp.X
-    local sx = (vx > 0 and vx < 700) and math.clamp((vx - 24) / 676, 0.42, 1.0) or 1.0
-    local sy = (vy > 0 and vy < 520) and math.clamp((vy - 28) / 492, 0.42, 1.0) or 1.0
+    local sx = (vx > 0 and vx < 700) and math.clamp((vx - 16) / 668, 0.45, 1.0) or 1.0
+    local sy = (vy > 0 and vy < 520) and math.clamp((vy - 20) / 486, 0.45, 1.0) or 1.0
     local target = math.min(sx, sy)
     State._ui.targetScale = target
-    if not State._ui.minimizing and Main.Visible then
-        MainScale.Scale = target
+    if not State._ui.minimizing and Main.Visible and os.clock() >= (State._ui.animUntil or 0) then
+        if math.abs(MainScale.Scale - target) > 0.002 then
+            MainScale.Scale = target
+        end
     end
+    State._ui.clampPos()
 end
 updateScale()
 pcall(function()
@@ -4619,10 +5017,12 @@ pcall(function()
     if cam and cam.ViewportSize.Y > 0 and cam.ViewportSize.Y < 520 then
         Main.Position = UDim2.new(0, 12, 0, 16)
     end
+    State._ui.clampPos()
     if State.Minimized then
         Main.Visible = false
         Pill.Visible = true
     else
+        State._ui.animUntil = os.clock() + Theme.TweenMed + 0.06
         MainScale.Scale = State._ui.targetScale * 0.92
         State._ui.tween(MainScale, Theme.TweenMed, { Scale = State._ui.targetScale })
     end
@@ -4634,6 +5034,7 @@ State._ui.setMinimized = function(minimize)
     saveConfig(true)
     if minimize then
         State._ui.minimizing = true
+        State._ui.animUntil = os.clock() + Theme.TweenFast + 0.06
         State.DrawerOpen = false
         State.BearDrawerOpen = false
         State.BloomDrawerOpen = false
@@ -4650,8 +5051,10 @@ State._ui.setMinimized = function(minimize)
         end
     else
         Pill.Visible = false
+        State._ui.animUntil = os.clock() + Theme.TweenMed + 0.06
         MainScale.Scale = State._ui.targetScale * 0.88
         Main.Visible = true
+        State._ui.clampPos()
         State._ui.tween(MainScale, Theme.TweenMed, { Scale = State._ui.targetScale })
     end
 end
@@ -4800,7 +5203,7 @@ end
 do
     local tabTrack = Instance.new("Frame")
     tabTrack.Size = UDim2.new(0, 344, 0, 30)
-    tabTrack.Position = UDim2.new(1, -418, 0.5, -15)
+    tabTrack.Position = UDim2.new(1, -424, 0.5, -15)
     tabTrack.BackgroundColor3 = Theme.BtnBase
     tabTrack.BackgroundTransparency = 0.35
     tabTrack.BorderSizePixel = 0
@@ -4850,16 +5253,18 @@ do
         tb.ZIndex = 9
         tb.Parent = tabTrack
         State._ui.tabBtns[d.key] = { btn = tb, x = d.x, w = d.w }
-        addConn(tb.MouseEnter:Connect(function()
-            if State._perf.tab ~= d.key then
-                State._ui.tween(tb, Theme.TweenFast, { TextColor3 = Theme.TextPrimary })
-            end
-        end))
-        addConn(tb.MouseLeave:Connect(function()
-            if State._perf.tab ~= d.key then
-                State._ui.tween(tb, Theme.TweenFast, { TextColor3 = Theme.TextMuted })
-            end
-        end))
+        if not (UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled) then
+            addConn(tb.MouseEnter:Connect(function()
+                if State._perf.tab ~= d.key then
+                    State._ui.tween(tb, Theme.TweenFast, { TextColor3 = Theme.TextPrimary })
+                end
+            end))
+            addConn(tb.MouseLeave:Connect(function()
+                if State._perf.tab ~= d.key then
+                    State._ui.tween(tb, Theme.TweenFast, { TextColor3 = Theme.TextMuted })
+                end
+            end))
+        end
     end
     State._ui.tabPill = tabPill
     State._perf.ui.farmTabBtn = State._ui.tabBtns.farm.btn
@@ -4867,10 +5272,12 @@ do
     State._perf.ui.perfTabBtn = State._ui.tabBtns.perf.btn
 end
 
-local MinBtn   = makeBtn(TopBar, "–", UDim2.new(1, -66, 0.5, -13), UDim2.new(0, 28, 0, 26), Theme.BtnBase)
-local CloseBtn = makeBtn(TopBar, "×", UDim2.new(1, -34, 0.5, -13), UDim2.new(0, 28, 0, 26), Theme.StatusDanger)
+local MinBtn   = makeBtn(TopBar, "–", UDim2.new(1, -68, 0.5, -14), UDim2.new(0, 30, 0, 28), Theme.BtnBase)
+local CloseBtn = makeBtn(TopBar, "×", UDim2.new(1, -34, 0.5, -14), UDim2.new(0, 30, 0, 28), Theme.StatusDanger)
 CloseBtn.TextSize = 14
 State._ui.setBtnTheme(CloseBtn, "close", Theme.StatusDanger, Color3.fromRGB(245, 78, 88), Theme.StatusDanger, 0.45)
+State._ui.makeDraggable(TopBar, Main, false)
+State._ui.makeDraggable(Pill, Pill, true)
 
 -- Bento Grid Pages Container (636 x 384)
 do
@@ -5028,24 +5435,19 @@ do
     local bfLbl = State._ui.makeStatusBox(bloomCard, State.BloomsOnFieldStatus, UDim2.new(0, 174, 0, 146), UDim2.new(1, -174, 0, 66), Theme.StatusRose)
     bfLbl.TextSize = 9
 
-    local puffCard = State._ui.makeCard(wp, "🍄 PUFFSHROOM HUNTER", UDim2.new(0, 386, 0, 0), UDim2.new(0, 250, 0, 244), 3)
-    local pDesc = Instance.new("TextLabel")
-    pDesc.Size = UDim2.new(1, 0, 0, 42)
-    pDesc.Position = UDim2.new(0, 0, 0, 24)
-    pDesc.Text = "Automatycznie wykrywa i niszczy Puffshroomy oraz zbiera łańcuchowe dropy (8s)."
-    pDesc.TextColor3 = Theme.TextMuted
-    pDesc.TextSize = 9
-    pDesc.Font = Enum.Font.Gotham
-    pDesc.TextWrapped = true
-    pDesc.TextXAlignment = Enum.TextXAlignment.Left
-    pDesc.BackgroundTransparency = 1
-    pDesc.ZIndex = 4
-    pDesc.Parent = puffCard
-
-    PuffBtn = makeBtn(puffCard, "🍄 PUFFSHROOM: OFF", UDim2.new(0, 0, 0, 76), UDim2.new(1, 0, 0, 46), Theme.BtnBase)
+    local puffCard = State._ui.makeCard(wp, "🍄 PUFFSHROOM HUNTER", UDim2.new(0, 386, 0, 0), UDim2.new(0, 250, 0, 116), 3)
+    PuffBtn = makeBtn(puffCard, "🍄 PUFFSHROOM: OFF", UDim2.new(0, 0, 0, 22), UDim2.new(1, 0, 0, 32), Theme.BtnBase)
     PuffBtn.TextSize = 10
-    PuffLbl = State._ui.makeStatusBox(puffCard, State.PuffStatus, UDim2.new(0, 0, 0, 132), UDim2.new(1, 0, 0, 84), Theme.CardStroke)
-    PuffLbl.TextSize = 10
+    PuffLbl = State._ui.makeStatusBox(puffCard, State.PuffStatus, UDim2.new(0, 0, 0, 60), UDim2.new(1, 0, 0, 32), Theme.CardStroke)
+    PuffLbl.TextSize = 9
+
+    local meteorCard = State._ui.makeCard(wp, "☄️ AUTO METEOR", UDim2.new(0, 386, 0, 128), UDim2.new(0, 250, 0, 116), 3)
+    local meteorBtn = makeBtn(meteorCard, "☄️ AUTO METEOR: OFF", UDim2.new(0, 0, 0, 22), UDim2.new(1, 0, 0, 32), Theme.BtnBase)
+    meteorBtn.TextSize = 10
+    local meteorLbl = State._ui.makeStatusBox(meteorCard, State.MeteorStatus, UDim2.new(0, 0, 0, 60), UDim2.new(1, 0, 0, 32), Theme.StatusAmber)
+    meteorLbl.TextSize = 9
+    State._ui.meteorBtn = meteorBtn
+    State._ui.meteorLbl = meteorLbl
 
     local ovCard = State._ui.makeCard(wp, "📡 PODGLĄD AKTYWNEJ SESJI", UDim2.new(0, 0, 0, 256), UDim2.new(1, 0, 0, 128), 3)
     local function makeMiniTile(xOff, w, cap, col)
@@ -5106,8 +5508,8 @@ end
 
 -- FLOATING GLASS DRAWERS (parented to Main at ZIndex 40 so never clipped by Bento cards)
 local DrawerFrame = Instance.new("ScrollingFrame")
-DrawerFrame.Size = UDim2.new(0, 350, 0, 232)
-DrawerFrame.Position = UDim2.new(0, 24, 0, 200)
+DrawerFrame.Size = UDim2.new(0, 350, 0, 224)
+DrawerFrame.Position = UDim2.new(0, 24, 0, 212)
 DrawerFrame.BackgroundColor3 = Theme.GlassDrawer
 DrawerFrame.BackgroundTransparency = Theme.DrawerTrans
 DrawerFrame.BorderSizePixel = 0
@@ -5137,7 +5539,7 @@ end
 
 local BearDrawerFrame = Instance.new("ScrollingFrame")
 BearDrawerFrame.Size = UDim2.new(0, 302, 0, 204)
-BearDrawerFrame.Position = UDim2.new(0, 24, 0, 174)
+BearDrawerFrame.Position = UDim2.new(0, 24, 0, 154)
 BearDrawerFrame.BackgroundColor3 = Theme.GlassDrawer
 BearDrawerFrame.BackgroundTransparency = Theme.DrawerTrans
 BearDrawerFrame.BorderSizePixel = 0
@@ -5169,7 +5571,7 @@ end
 do
     local bDrawerFrame = Instance.new("ScrollingFrame")
     bDrawerFrame.Size = UDim2.new(0, 350, 0, 224)
-    bDrawerFrame.Position = UDim2.new(0, 24, 0, 128)
+    bDrawerFrame.Position = UDim2.new(0, 24, 0, 138)
     bDrawerFrame.BackgroundColor3 = Theme.GlassDrawer
     bDrawerFrame.BackgroundTransparency = Theme.DrawerTrans
     bDrawerFrame.BorderSizePixel = 0
@@ -5438,6 +5840,7 @@ local function refreshUI()
     PlanterLbl.Text = State.PlanterStatus
     SproutLbl.Text = State.SproutStatus
     PuffLbl.Text = State.PuffStatus
+    if State._ui.meteorLbl then State._ui.meteorLbl.Text = State.MeteorStatus end
     if State._bloomUI.lbl then State._bloomUI.lbl.Text = State.BloomStatus end
     if State._ui.wFieldLbl then State._ui.wFieldLbl.Text = tostring(State.SelectedField) end
     if State._ui.wPlanterLbl then State._ui.wPlanterLbl.Text = tostring(State.PlanterStatus) end
@@ -5508,6 +5911,9 @@ local function refreshUI()
     syncPill(PlantersBtn,    State.AutoPlanters,    "🪴 PLANTERS: ON",    "🪴 PLANTERS: OFF", Theme.StatusMintDark, Theme.StatusMint)
     syncPill(SproutBtn,      State.AutoSprout,      "🌱 AUTO SPROUT: ON", "🌱 AUTO SPROUT: OFF", Theme.StatusMintDark, Theme.StatusMint)
     syncPill(PuffBtn,        State.AutoPuffshroom,  "🍄 PUFFSHROOM: ON",  "🍄 PUFFSHROOM: OFF")
+    if State._ui.meteorBtn then
+        syncPill(State._ui.meteorBtn, State.AutoMeteor, "☄️ AUTO METEOR: ON", "☄️ AUTO METEOR: OFF", Theme.AccentViolet, Theme.StatusAmber)
+    end
 
     if State._bloomUI.btn then
         syncPill(State._bloomUI.btn, State.AutoBloom, "🌸 BLOOM PETALS: ON", "🌸 BLOOM PETALS: OFF")
@@ -5531,12 +5937,16 @@ local function shutdownAll()
     State.AutoPlanters = false
     State.AutoSprout = false
     State.AutoPuffshroom = false
+    State.AutoMeteor = false
     State.AutoBloom = false
     State.BloomsOnField = false
     State.ForceConvert = false
     BusyWithPlanter = false
     BusyWithSprout = false
     PuffState.busy = false
+    State._meteor.busy = false
+    State._meteor.target = nil
+    State._meteor.lootUntil = 0
     State._bloom.busy = false
     GuiBusy = false
     State._setPlatformStand(select(2, getCharParts()), false)
@@ -5551,7 +5961,10 @@ end
 _G.__BSS_SCRIPT_SHUTDOWN = shutdownAll
 
 MinBtn.MouseButton1Click:Connect(function() State._ui.setMinimized(true) end)
-Pill.MouseButton1Click:Connect(function() State._ui.setMinimized(false) end)
+Pill.MouseButton1Click:Connect(function()
+    if State._ui.pillDragged then State._ui.pillDragged = false; return end
+    State._ui.setMinimized(false)
+end)
 CloseBtn.MouseButton1Click:Connect(shutdownAll)
 
 if State._perf.ui.farmTabBtn then
@@ -5734,6 +6147,27 @@ PuffBtn.MouseButton1Click:Connect(function()
     refreshUI()
 end)
 
+if State._ui.meteorBtn then
+    State._ui.meteorBtn.MouseButton1Click:Connect(function()
+        State.AutoMeteor = not State.AutoMeteor
+        if not State.AutoMeteor then
+            State._meteor.busy = false
+            State._meteor.target = nil
+            State._meteor.field = nil
+            State._meteor.targetPos = nil
+            State._meteor.lootUntil = 0
+            State._meteor.lootPos = nil
+            if State._meteor.ignored then table.clear(State._meteor.ignored) end
+            State.MeteorStatus = "Meteor: OFF"
+        else
+            if State._meteor.ignored then table.clear(State._meteor.ignored) end
+            State.MeteorStatus = string.format("Meteor: Szukam... (#%d)", State._meteor.hits or 0)
+        end
+        saveConfig(true)
+        refreshUI()
+    end)
+end
+
 if State._bloomUI.drawerBtn then
     State._bloomUI.drawerBtn.MouseButton1Click:Connect(function()
         State.BloomDrawerOpen = not State.BloomDrawerOpen
@@ -5851,6 +6285,7 @@ State._watchdog.recover = function()
     State.AutoPlanters = false
     State.AutoSprout = false
     State.AutoPuffshroom = false
+    State.AutoMeteor = false
     State.AutoBloom = false
     State.BloomsOnField = false
     State.AutoAttach = false
@@ -5872,6 +6307,13 @@ State._watchdog.recover = function()
     PuffState.field = nil
     PuffState.pos = nil
     PuffState.lootUntil = 0
+    State._meteor.busy = false
+    State._meteor.target = nil
+    State._meteor.field = nil
+    State._meteor.targetPos = nil
+    State._meteor.lootUntil = 0
+    State._meteor.lootPos = nil
+    if State._meteor.ignored then table.clear(State._meteor.ignored) end
     State._bloom.busy = false
     State._bloom.model = nil
     State._bloom.field = nil
@@ -5912,6 +6354,7 @@ State._watchdog.recover = function()
     State.SproutStatus = "Sprouty: Szukam..."
     State.QuestStatus = "Questy: Wyłączone (Watchdog reset)"
     State.PuffStatus = "Puffshroom: OFF"
+    State.MeteorStatus = "Meteor: OFF"
     State.BloomStatus = "Bloom: OFF"
     State.BloomsOnFieldStatus = "Blooms Field: OFF"
 
