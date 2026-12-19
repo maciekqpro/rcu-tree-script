@@ -146,6 +146,16 @@ State._perf = {
     ui = {},
     rowMap = {},
 }
+State._watchdog = {
+    armed = false,
+    lastActAt = 0,
+    anchorPos = nil,
+    prevPol = nil,
+    polGain = 0,
+    prevKills = nil,
+    lastStatsAt = 0,
+    resets = 0,
+}
 
 local HttpService = game:GetService("HttpService")
 local CONFIG_FILE = "BSS_AutoFarm_Config.json"
@@ -402,6 +412,12 @@ State._setWalkAnim = function(hum, moving, speedMult)
     end
 end
 
+State._setPlatformStand = function(hum, on)
+    if hum and hum.Parent then
+        pcall(function() hum.PlatformStand = on == true end)
+    end
+end
+
 State._stepTo = function(root, hum, targetPos, lookPos, maxStepStuds)
     if not (root and root.Parent) then return end
     local cur = root.Position
@@ -416,9 +432,6 @@ State._stepTo = function(root, hum, targetPos, lookPos, maxStepStuds)
     if lookVec.Magnitude > 0.15 then
         local lookAt = Vector3.new(nextPos.X + lookVec.X, nextPos.Y, nextPos.Z + lookVec.Z)
         root.CFrame = CFrame.lookAt(nextPos, lookAt)
-        if hum and hum.Parent and movedDist > 0.25 then
-            pcall(function() hum:Move(lookVec.Unit, false) end)
-        end
     else
         root.CFrame = CFrame.new(nextPos)
     end
@@ -434,68 +447,86 @@ local function glideToPos(targetPos, speedStuds, stopIfFn)
     if not (root and hum and hum.Health > 0) then return false end
 
     local dest = Vector3.new(targetPos.X, targetPos.Y + 3.2, targetPos.Z)
-    local cur = root.Position
-    local totalDist = (dest - cur).Magnitude
+    local startPos = root.Position
+    local totalDist = (dest - startPos).Magnitude
     if totalDist <= 5 then
         State._stepTo(root, hum, dest, dest, 5.5)
         State._setWalkAnim(hum, false)
+        State._setPlatformStand(hum, false)
         return true
     end
 
     local spd = math.clamp(tonumber(speedStuds) or 150, 75, 160)
-    local highY = math.max(cur.Y, dest.Y) + (totalDist > 90 and 18 or 4)
+    local horizStart = Vector2.new(dest.X - startPos.X, dest.Z - startPos.Z).Magnitude
+    local cruiseY = math.max(dest.Y + 18, math.min(startPos.Y, dest.Y + 55))
     local prevT = os.clock()
-    local maxEnd = prevT + math.clamp(totalDist / spd + 5.0, 2.5, 40.0)
-    local phase = (totalDist > 90) and 1 or 2 -- 1=climb, 2=cruise horizontally, 3=drop
+    local maxEnd = prevT + math.clamp(totalDist / spd + 8.0, 4.0, 45.0)
+    -- If horizontally close (<= 70 studs), glide directly toward dest (never climb up above dest!)
+    local phase = (horizStart <= 70) and 3 or ((startPos.Y < cruiseY - 3) and 1 or 2)
 
     while Active and isAnyLoopActive() and os.clock() < maxEnd do
         if stopIfFn and stopIfFn() then
             setCharNoclip(false)
+            State._setPlatformStand(hum, false)
             State._setWalkAnim(hum, false)
             return false
         end
         root, hum = getCharParts()
         if not (root and hum and hum.Health > 0) then
             setCharNoclip(false)
+            State._setPlatformStand(hum, false)
             State._setWalkAnim(hum, false)
             return false
         end
 
         setCharNoclip(true)
+        State._setPlatformStand(hum, true)
         local now = os.clock()
-        local dt = math.min(now - prevT, 0.035)
+        local dt = math.min(now - prevT, 0.033)
         prevT = now
+
+        local cur = root.Position
+        local horiz = Vector2.new(dest.X - cur.X, dest.Z - cur.Z).Magnitude
+        if horiz <= 6 then
+            phase = 3
+        end
 
         local nextTarget = dest
         if phase == 1 then
-            nextTarget = Vector3.new(cur.X, highY, cur.Z)
-            if math.abs(highY - cur.Y) <= 3 then phase = 2 end
+            nextTarget = Vector3.new(cur.X, cruiseY, cur.Z)
+            if cur.Y >= cruiseY - 2.5 then phase = 2 end
         elseif phase == 2 then
-            nextTarget = Vector3.new(dest.X, highY, dest.Z)
-            local horiz = Vector2.new(dest.X - cur.X, dest.Z - cur.Z).Magnitude
-            if horiz <= 4 then phase = 3 end
+            local stayY = math.min(math.max(cur.Y, cruiseY), cruiseY)
+            nextTarget = Vector3.new(dest.X, stayY, dest.Z)
         end
 
         local diff = nextTarget - cur
         local rem = diff.Magnitude
-        local step = math.min(spd * dt, 5.6)
-        if rem <= step then
-            cur = nextTarget
-            if phase == 3 or (cur - dest).Magnitude < 4 then
-                State._stepTo(root, hum, dest, dest, 5.6)
-                setCharNoclip(false)
-                State._setWalkAnim(hum, false)
-                return true
+        local step = math.min(spd * dt, 5.2)
+        if phase == 3 and (dest - cur).Magnitude <= 5.2 then
+            root.CFrame = CFrame.new(dest)
+            zeroVel(root)
+            setCharNoclip(false)
+            State._setPlatformStand(hum, false)
+            State._setWalkAnim(hum, false)
+            return true
+        elseif rem <= step then
+            if phase == 1 then
+                phase = 2
+            elseif phase == 2 then
+                phase = 3
             end
+            State._stepTo(root, hum, nextTarget, nextTarget, 5.2)
         else
-            cur = cur + diff.Unit * step
+            local nxt = cur + diff.Unit * step
+            State._stepTo(root, hum, nxt, nextTarget, 5.2)
         end
 
-        State._stepTo(root, hum, cur, nextTarget, 5.6)
         RunService.Heartbeat:Wait()
     end
 
     setCharNoclip(false)
+    State._setPlatformStand(hum, false)
     State._setWalkAnim(hum, false)
     return false
 end
@@ -1591,8 +1622,28 @@ local function parseTaskTextToObj(descText)
 
     local taskObj = { Type = "Manual", Zone = zone, Color = color, Raw = txt }
 
+    local isBloomTask = (low:find("bloom petal", 1, true) ~= nil or low:find("blooms", 1, true) ~= nil or low:find("petals", 1, true) ~= nil)
+        and not low:find("planter", 1, true)
+        and not low:find("wind shrine", 1, true)
+        and not low:find("donate", 1, true)
+        and not low:find("sticker", 1, true)
+        and not low:find("blender", 1, true)
+
     -- Check un-automatable / special tasks FIRST so keywords like "sunflower seed" don't misclassify
-    if low:find("ant field") or low:find("hub field") or low:find("nectar") or low:find("planter")
+    if isBloomTask then
+        taskObj.Type = "Collect Bloom Petals"
+        local bCol = "Any"
+        for _, cInfo in ipairs(State._bloomColors) do
+            if cInfo.name ~= "Any" and low:find(cInfo.name:lower(), 1, true) then
+                bCol = cInfo.name
+                break
+            end
+        end
+        if bCol == "Any" and low:find("gray", 1, true) then
+            bCol = "Grey"
+        end
+        taskObj.BloomColor = bCol
+    elseif low:find("ant field") or low:find("hub field") or low:find("nectar") or low:find("planter")
         or low:find("puffshroom") or low:find("wind shrine") or low:find("donate ") or low:find("blender")
         or low:find("craft ") or low:find("feed ") or low:find("raise ") or low:find("discover ")
         or low:find("use ") or low:find("purchase ") or low:find("equip ") or low:find("earn ")
@@ -1640,7 +1691,7 @@ local function makeSubTaskSig(tObj)
     return string.format("%s|%s|%s|%s",
         tostring(tObj.Type or ""),
         tostring(tObj.Zone or ""),
-        tostring(tObj.Color or ""),
+        tostring(tObj.BloomColor or tObj.Color or ""),
         tostring(tObj.MonsterType or tObj.Token or ""))
 end
 
@@ -2323,7 +2374,8 @@ local function farmOneCycleOnField(fieldName, statusPrefix)
     if not isInsideField(root.Position, fPos, fSize, 0.56) then
         setCollectorActive(false)
         State.Status = "🏃 Lecę na pole: " .. fieldName
-        glideToPos(fPos, 185, function()
+        local landTarget = Vector3.new(fPos.X, getFieldStandY(fPos, fSize) - 3.2, fPos.Z)
+        glideToPos(landTarget, 155, function()
             return (not isFarmingActive()) or State.ForceConvert or BusyWithQuestAction
         end)
         return
@@ -2377,9 +2429,38 @@ local function farmOneCycleOnField(fieldName, statusPrefix)
     end
 end
 
+local function getFieldForBloomColor(bCol, unlockedBees)
+    local map = {
+        White = { "Dandelion Field", "Pineapple Patch" },
+        Yellow = { "Sunflower Field" },
+        Marigold = { "Sunflower Field" },
+        Blue = { "Pine Tree Forest", "Blue Flower Field", "Bamboo Field" },
+        Red = { "Strawberry Field", "Mushroom Field", "Rose Field" },
+        Pink = { "Strawberry Field", "Rose Field" },
+        Green = { "Clover Field", "Pine Tree Forest" },
+        Violet = { "Rose Field", "Clover Field" },
+        Cyan = { "Pumpkin Patch", "Pine Tree Forest" },
+        Grey = { "Pumpkin Patch", "Spider Field" },
+        Periwinkle = { "Stump Field", "Pine Tree Forest" },
+        Black = { "Cactus Field", "Spider Field" },
+        Scarlet = { "Pepper Patch", "Rose Field" },
+    }
+    local list = map[bCol]
+    if list then
+        for _, fn in ipairs(list) do
+            if getFieldUnlockRequirement(fn) <= unlockedBees then
+                return fn
+            end
+        end
+    end
+    return getFieldForColor(nil, unlockedBees)
+end
+
 local function getSubTaskTargetField(tObj, unlockedBees)
     if tObj.Type == "Collect Pollen" or tObj.Type == "Collect Goo" then
         return tObj.Zone or getFieldForColor(tObj.Color, unlockedBees)
+    elseif tObj.Type == "Collect Bloom Petals" then
+        return tObj.Zone or getFieldForBloomColor(tObj.BloomColor, unlockedBees)
     elseif tObj.Type == "Collect Tokens" then
         return tObj.Zone or getFieldForTokenTask(tObj.Token, unlockedBees)
     elseif tObj.Type == "Pop Bubbles" then
@@ -2421,6 +2502,14 @@ local function pickSubTaskForBear(quest, unlockedBees, stats)
                         ActiveSubTask = nil
                         break
                     end
+                elseif ti.task.Type == "Collect Bloom Petals" then
+                    if not (State._bloom.busy and State._bloom.mode == "quest") then
+                        local bM = State._bloom.findNearest and State._bloom.findNearest(unlockedBees, ti.task.BloomColor or "Any", ti.task.Zone)
+                        if not bM then
+                            ActiveSubTask = nil
+                            break
+                        end
+                    end
                 elseif ti.task.Type == "Defeat Monsters" then
                     local _, minCd = getMobBestReadyAndMinCd(ti.task.MonsterType, unlockedBees, stats)
                     if minCd > 0 and not ActiveSubTask.waitingMobCd then
@@ -2434,7 +2523,20 @@ local function pickSubTaskForBear(quest, unlockedBees, stats)
         ActiveSubTask = nil
     end
 
-    -- Priority 1: Ready field mobs (no cooldown)
+    -- Priority 1: Ready field mobs (no cooldown) OR active matching Bloom currently spawned on map
+    for _, ti in ipairs(quest.tasks) do
+        if not ti.isDone and ti.task.Type == "Collect Bloom Petals" and not isSubTaskFieldLocked(ti.task, unlockedBees) then
+            local bM = State._bloom.findNearest and State._bloom.findNearest(unlockedBees, ti.task.BloomColor or "Any", ti.task.Zone)
+            if bM then
+                ActiveSubTask = {
+                    bear = quest.bear, questName = quest.name, sig = ti.sig, task = ti.task,
+                    cur = ti.cur, goal = ti.goal, remaining = ti.remaining, pct = ti.pct,
+                }
+                return ActiveSubTask
+            end
+        end
+    end
+
     for _, ti in ipairs(quest.tasks) do
         if not ti.isDone and ti.task.Type == "Defeat Monsters" then
             local _, minCd = getMobBestReadyAndMinCd(ti.task.MonsterType, unlockedBees, stats)
@@ -2448,7 +2550,7 @@ local function pickSubTaskForBear(quest, unlockedBees, stats)
         end
     end
 
-    -- Priority 2: Field gathering tasks (specific field -> color -> any -> convert/honey -> tokens -> bubbles/flames -> goo)
+    -- Priority 2: Field gathering tasks (specific field -> color -> any -> convert/honey -> tokens -> bubbles/flames -> goo -> waiting bloom)
     local bestTi, bestRank = nil, 99
     for _, ti in ipairs(quest.tasks) do
         if not ti.isDone then
@@ -2462,6 +2564,7 @@ local function pickSubTaskForBear(quest, unlockedBees, stats)
                 elseif tt == "Collect Tokens" then rank = 5
                 elseif tt == "Pop Bubbles" or tt == "Spawn Flames" then rank = 6
                 elseif tt == "Collect Goo" and (not GooStuckUntil[ti.sig] or now >= GooStuckUntil[ti.sig]) then rank = 7
+                elseif tt == "Collect Bloom Petals" then rank = 8
                 end
             end
             if rank < bestRank then
@@ -2677,6 +2780,21 @@ local function findMyPlacedPlanter(planterName, fallbackField, canExistRemotely)
     return nil
 end
 
+State._planterCache.getInv = function(eggs, target)
+    if type(eggs) ~= "table" or not target then return 0 end
+    local direct = eggs[target.eggKey] or eggs[target.name]
+    if direct ~= nil then return tonumber(direct) or 0 end
+    local want1 = tostring(target.eggKey or ""):lower():gsub("[%s_%-]", "")
+    local want2 = tostring(target.name or ""):lower():gsub("[%s_%-]", "")
+    for k, v in pairs(eggs) do
+        local norm = tostring(k):lower():gsub("[%s_%-]", "")
+        if norm == want1 or norm == want2 then
+            return tonumber(v) or 0
+        end
+    end
+    return 0
+end
+
 local function inspectPlantersState(forceStats)
     local stats = fetchPlayerStatsSafe(forceStats)
     local eggs = (stats and type(stats.Eggs) == "table") and stats.Eggs or {}
@@ -2685,7 +2803,7 @@ local function inspectPlantersState(forceStats)
     local statusParts = {}
 
     for _, t in ipairs(PLANTER_TARGETS) do
-        local inv = tonumber(eggs[t.eggKey] or eggs[t.name]) or 0
+        local inv = State._planterCache.getInv(eggs, t)
         local canExistRemotely = (inv == 0) and (activeTimes[t.name] ~= nil)
         local placed = findMyPlacedPlanter(t.name, t.field, canExistRemotely)
         local needHarvest = false
@@ -2895,6 +3013,11 @@ local function harvestMyPlanter(item)
         if placed.bulb then
             State._planterCache.owned[placed.bulb] = nil
         end
+        for k, v in pairs(State._planterCache.owned) do
+            if v == placed.name then
+                State._planterCache.owned[k] = nil
+            end
+        end
         State.Status = "🪴 Zebrano " .. placed.name .. "! Zbieram tokeny (10s)..."
         collectPlanterDrops(fieldName, 10.0)
         return true
@@ -2930,13 +3053,33 @@ local function plantViaEggsMenu(planterName)
         task.wait(0.35)
     end
 
+    local lowWant = planterName:lower()
     local clicked = false
     for _, row in ipairs(eggsMenu:GetDescendants()) do
         if row.Name == "EggRow" then
-            local tn = row:FindFirstChild("TypeName")
-            if tn and tn:IsA("TextLabel") and tn.Text == planterName then
-                local btn = row:FindFirstChildWhichIsA("GuiButton", true)
+            local matched = false
+            local tn = row:FindFirstChild("TypeName", true)
+            if tn and tn:IsA("TextLabel") and tn.Text:lower():find(lowWant, 1, true) then
+                matched = true
+            else
+                for _, d in ipairs(row:GetDescendants()) do
+                    if d:IsA("TextLabel") and d.Text:lower():find(lowWant, 1, true) then
+                        matched = true
+                        break
+                    end
+                end
+            end
+            if matched then
+                local btn = row:IsA("GuiButton") and row or row:FindFirstChildWhichIsA("GuiButton", true)
                 if btn then
+                    local sf = btn:FindFirstAncestorWhichIsA("ScrollingFrame")
+                    if sf then
+                        pcall(function()
+                            local relY = btn.AbsolutePosition.Y - sf.AbsolutePosition.Y + sf.CanvasPosition.Y
+                            sf.CanvasPosition = Vector2.new(sf.CanvasPosition.X, math.max(0, relY - 24))
+                        end)
+                        task.wait(0.08)
+                    end
                     clickButtonSafe(btn)
                     clicked = true
                 end
@@ -2959,44 +3102,96 @@ local function plantPlanterOnField(target)
     local fPos, fSize = getFieldBounds(target.field)
     if not (fPos and fSize) then return false end
 
-    local standPos = Vector3.new(fPos.X, getFieldStandY(fPos, fSize), fPos.Z)
-    State.SelectedField = target.field
-    State.Status = string.format("🪴 Lecę postawić %s na %s...", target.name, target.field)
-    if not glideToPos(standPos, 185, function() return not Active or not State.AutoPlanters end) then
+    local standY = getFieldStandY(fPos, fSize)
+    local rx = math.min(14, fSize.X * 0.24)
+    local rz = math.min(14, fSize.Z * 0.24)
+    local spots = {
+        Vector3.new(fPos.X, standY, fPos.Z),
+        Vector3.new(fPos.X + rx, standY, fPos.Z + rz * 0.5),
+        Vector3.new(fPos.X - rx, standY, fPos.Z - rz * 0.5),
+    }
+
+    local preStats = fetchPlayerStatsSafe(true)
+    local preInv = State._planterCache.getInv(preStats and preStats.Eggs, target)
+
+    local function checkPlanted(waitSec)
+        local wEnd = os.clock() + waitSec
+        while Active and os.clock() < wEnd do
+            if findMyPlacedPlanter(target.name) then
+                return true
+            end
+            task.wait(0.18)
+        end
+        if preInv > 0 then
+            local stNow = fetchPlayerStatsSafe(true)
+            local nowInv = State._planterCache.getInv(stNow and stNow.Eggs, target)
+            if nowInv < preInv then
+                return true
+            end
+        end
         return false
     end
-    task.wait(0.3)
 
-    if PlayerActivesEv then
-        pcall(function()
-            PlayerActivesEv:FireServer({ ["Name"] = target.name })
-        end)
+    State.SelectedField = target.field
+    State.Status = string.format("🪴 Lecę postawić %s na %s...", target.name, target.field)
+    if not glideToPos(spots[1], 160, function() return not Active or not State.AutoPlanters end) then
+        return false
     end
 
-    local waitEnd = os.clock() + 1.4
-    while Active and os.clock() < waitEnd do
-        if findMyPlacedPlanter(target.name) then
+    for idx, spot in ipairs(spots) do
+        if not (Active and State.AutoPlanters) then return false end
+        local root, hum = getCharParts()
+        if not (root and hum and hum.Health > 0) then return false end
+
+        if idx > 1 then
+            local moveEnd = os.clock() + 1.2
+            while Active and os.clock() < moveEnd do
+                root, hum = getCharParts()
+                if not (root and hum) then break end
+                if (Vector2.new(root.Position.X - spot.X, root.Position.Z - spot.Z)).Magnitude <= 2.2 then
+                    break
+                end
+                State._stepTo(root, hum, spot, spot, 4.8)
+                RunService.Heartbeat:Wait()
+            end
+            State._setWalkAnim(hum, false)
+        end
+
+        -- Stand firmly on field level (never airborne) before firing planter active
+        State._setPlatformStand(hum, false)
+        setCharNoclip(false)
+        root.CFrame = CFrame.new(spot)
+        zeroVel(root)
+        local gEnd = os.clock() + 0.55
+        while Active and os.clock() < gEnd do
+            if hum.FloorMaterial ~= Enum.Material.Air then break end
+            task.wait(0.06)
+        end
+        task.wait(0.18)
+
+        if PlayerActivesEv then
+            pcall(function()
+                PlayerActivesEv:FireServer({ ["Name"] = target.name })
+            end)
+        end
+
+        if checkPlanted(1.6) then
             State.Status = string.format("✅ Postawiono %s na %s!", target.name, target.field)
             task.wait(0.35)
             return true
         end
-        task.wait(0.15)
-    end
 
-    -- Fallback: open Eggs tab and click planter row
-    if plantViaEggsMenu(target.name) then
-        local w2 = os.clock() + 1.4
-        while Active and os.clock() < w2 do
-            if findMyPlacedPlanter(target.name) then
+        if idx == 1 and plantViaEggsMenu(target.name) then
+            if checkPlanted(1.6) then
                 State.Status = string.format("✅ Postawiono %s na %s!", target.name, target.field)
                 task.wait(0.35)
                 return true
             end
-            task.wait(0.15)
         end
     end
 
-    PlanterRetryAt[target.name] = os.clock() + 25.0
+    State.Status = "❌ Nie udało się postawić " .. target.name
+    PlanterRetryAt[target.name] = os.clock() + 15.0
     return false
 end
 
@@ -3025,7 +3220,7 @@ local function runPlantersCycle()
             end
         end
 
-        -- 2. Re-check inventory and replant Plastic -> Rose Field, Candy -> Pineapple Patch
+        -- 2. Re-check inventory and replant harvested/equipped planters on their target fields
         local freshList = inspectPlantersState(true)
         if freshList then
             for _, item in ipairs(freshList) do
@@ -3036,13 +3231,19 @@ local function runPlantersCycle()
                         plantPlanterOnField(t)
                     end
                 elseif harvestedNames[t.name] and item.inv == 0 and not item.placed then
-                    -- Wait briefly if server takes a moment to return harvested planter to inventory
-                    task.wait(0.6)
-                    local recheck = inspectPlantersState(true)
-                    for _, r2 in ipairs(recheck) do
-                        if r2.target.name == t.name and r2.inv > 0 and not r2.placed then
-                            plantPlanterOnField(r2.target)
+                    -- Poll briefly if server takes a moment to return harvested planter to inventory
+                    for _ = 1, 4 do
+                        task.wait(0.55)
+                        local recheck = inspectPlantersState(true)
+                        local plantedNow = false
+                        for _, r2 in ipairs(recheck) do
+                            if r2.target.name == t.name and r2.inv > 0 and not r2.placed then
+                                plantPlanterOnField(r2.target)
+                                plantedNow = true
+                                break
+                            end
                         end
+                        if plantedNow then break end
                     end
                 end
             end
@@ -3215,7 +3416,8 @@ end
 
 local function formatSubTaskLine(sub)
     local t = sub.task
-    local name = t.Zone or t.MonsterType or (t.Color and (t.Color .. " Pollen")) or t.Type
+    local name = (t.Type == "Collect Bloom Petals" and ((t.BloomColor or "Any") .. " Bloom Petals"))
+        or t.Zone or t.MonsterType or (t.Color and (t.Color .. " Pollen")) or t.Type
     if sub.goal and sub.goal > 1 then
         return string.format("%s (%s/%s)", tostring(name), formatNum(sub.cur), formatNum(sub.goal))
     end
@@ -3435,6 +3637,8 @@ end
 State._bloom.isModeEnabled = function()
     if State._bloom.mode == "field" then
         return State.BloomsOnField and State.AutoFarm and not State.AutoQuest
+    elseif State._bloom.mode == "quest" then
+        return State.AutoQuest
     end
     return State.AutoBloom
 end
@@ -3541,7 +3745,8 @@ State._bloom.farmTarget = function()
     end
 
     local dist2d = (Vector2.new(root.Position.X - centerTarget.X, root.Position.Z - centerTarget.Z)).Magnitude
-    local tagColor = (b.mode == "field") and "Na polu" or tostring(State.SelectedBloomColor)
+    local tagColor = (b.mode == "field") and "Na polu"
+        or ((b.mode == "quest") and tostring(b.questColor or "Any") or tostring(State.SelectedBloomColor))
     if dist2d > 15 then
         setCollectorActive(false)
         State.Status = "🌸 Lecę do Blooma (" .. tagColor .. "): " .. tostring(fieldName)
@@ -3760,7 +3965,7 @@ task.spawn(function()
                     b.sweepUntil = 0
                 end
 
-                if (State.AutoBloom or fieldBloomAllowed) and not BusyWithPlanter and not BusyWithQuestAction and not BusyWithSprout and not PuffState.busy then
+                if (State.AutoBloom or fieldBloomAllowed) and not (b.busy and b.mode == "quest") and not BusyWithPlanter and not BusyWithQuestAction and not BusyWithSprout and not PuffState.busy then
                     local statsB = fetchPlayerStatsSafe()
                     local unlockedB = getUnlockedBeeCount(statsB)
                     if b.busy then
@@ -3953,6 +4158,65 @@ task.spawn(function()
                                 ActiveSubTask = nil
                             end
                         end
+                    elseif sub.task.Type == "Collect Bloom Petals" then
+                        local b = State._bloom
+                        local bCol = sub.task.BloomColor or "Any"
+                        if b.busy and b.mode == "quest" then
+                            if b.model and not b.model.Parent then
+                                b.model = nil
+                                b.sweepPos = b.pos
+                                b.sweepUntil = os.clock() + 2.0
+                            end
+                            if b.sweepUntil > 0 then
+                                local remB = math.max(0, b.sweepUntil - os.clock())
+                                if remB <= 0 then
+                                    b.busy = false
+                                    b.field = nil
+                                    b.pos = nil
+                                    b.sweepPos = nil
+                                    b.sweepUntil = 0
+                                    ActiveSubTask = nil
+                                    lastQuestScan = 0
+                                else
+                                    State.QuestStatus = string.format("📜 %s: %s\n🌸 Płatki (%s): %.1fs (%d/%d)",
+                                        bear, cachedBearQuest.name, bCol, remB, sub.cur, sub.goal)
+                                    State.Status = string.format("🌸 Q Płatki (%s): %s (%.1fs)", bCol, tostring(b.field), remB)
+                                    b.sweepLoop()
+                                    return
+                                end
+                            elseif b.model and b.field then
+                                State.QuestStatus = string.format("📜 %s: %s\n🌸 Biję Bloom (%s): %d/%d",
+                                    bear, cachedBearQuest.name, bCol, sub.cur, sub.goal)
+                                b.farmTarget()
+                                return
+                            else
+                                b.busy = false
+                            end
+                        end
+
+                        local bModel, bField, bPos = b.findNearest(unlocked, bCol, sub.task.Zone)
+                        if bModel and bField then
+                            b.mode = "quest"
+                            b.questColor = bCol
+                            b.model = bModel
+                            b.field = bField
+                            b.pos = bPos
+                            b.sweepPos = nil
+                            b.sweepUntil = 0
+                            b.busy = true
+                            State.QuestStatus = string.format("📜 %s: %s\n🌸 Biję Bloom (%s): %d/%d",
+                                bear, cachedBearQuest.name, bCol, sub.cur, sub.goal)
+                            b.farmTarget()
+                            return
+                        else
+                            local waitField = getSubTaskTargetField(sub.task, unlocked)
+                            State.QuestStatus = string.format("📜 %s: %s\n🌸 Szukam Bloom (%s) (%d/%d)",
+                                bear, cachedBearQuest.name, bCol, sub.cur, sub.goal)
+                            farmOneCycleOnField(waitField, string.format("🌸 Szukam %s | ", bCol))
+                            if (os.clock() - lastQuestScan) >= 1.5 then
+                                ActiveSubTask = nil
+                            end
+                        end
                     else
                         local targetField = getSubTaskTargetField(sub.task, unlocked)
                         State.QuestStatus = string.format("📜 %s: %s\n▶ %s",
@@ -4012,6 +4276,7 @@ task.spawn(function()
             State.Converting = false
             setCollectorActive(false)
             setCharNoclip(false)
+            State._setPlatformStand(select(2, getCharParts()), false)
             State._setWalkAnim(nil, false)
             task.wait(0.5)
         end
@@ -4790,6 +5055,7 @@ local function shutdownAll()
     PuffState.busy = false
     State._bloom.busy = false
     GuiBusy = false
+    State._setPlatformStand(select(2, getCharParts()), false)
     State._setWalkAnim(nil, false)
     setCollectorActive(false)
     setCharNoclip(false)
@@ -5070,6 +5336,157 @@ addConn(UserInputService.InputBegan:Connect(function(inp, gp)
         end
     end
 end))
+
+-- 5-minute inactivity watchdog: if no movement/TP (>12 studs), <=1000 pollen gained, and 0 mob kills -> reset all & restart Pine Tree Forest defaults
+State._watchdog.sumKills = function(st)
+    if not (st and type(st.Totals) == "table" and type(st.Totals.Kills) == "table") then return nil end
+    local s = 0
+    for _, v in pairs(st.Totals.Kills) do
+        if type(v) == "number" then s = s + v end
+    end
+    return s
+end
+
+State._watchdog.recover = function()
+    local wd = State._watchdog
+    State.AutoFarm = false
+    State.AutoQuest = false
+    State.AutoConvert = false
+    State.CollectTokens = false
+    State.AllTokens = false
+    State.AutoWealthClock = false
+    State.AutoPlanters = false
+    State.AutoSprout = false
+    State.AutoPuffshroom = false
+    State.AutoBloom = false
+    State.BloomsOnField = false
+    State.AutoAttach = false
+    State.AutoClaimHive = false
+    State.ForceConvert = false
+    State.Converting = false
+
+    BusyWithQuestAction = false
+    BusyWithPlanter = false
+    BusyWithSprout = false
+    ClaimingHiveNow = false
+    GuiBusy = false
+    PlanterInterruptAt = 0
+    SproutState.model = nil
+    SproutState.field = nil
+    SproutState.lootUntil = 0
+    PuffState.busy = false
+    PuffState.model = nil
+    PuffState.field = nil
+    PuffState.pos = nil
+    PuffState.lootUntil = 0
+    State._bloom.busy = false
+    State._bloom.model = nil
+    State._bloom.field = nil
+    State._bloom.pos = nil
+    State._bloom.sweepPos = nil
+    State._bloom.sweepUntil = 0
+    ActiveSubTask = nil
+    table.clear(PlanterRetryAt)
+    table.clear(GooStuckUntil)
+    table.clear(NpcWaitUntil)
+
+    local r, h = getCharParts()
+    State._setPlatformStand(h, false)
+    State._setWalkAnim(h, false)
+    setCollectorActive(false)
+    setCharNoclip(false)
+    if r then zeroVel(r) end
+
+    State.Status = "⚠️ Watchdog 5m: brak akcji — wyłączam i restartuję..."
+    pcall(saveConfig, true)
+    pcall(refreshUI)
+
+    task.wait(1.2)
+    if not Active then return end
+
+    State.SavedField = "Pine Tree Forest"
+    State.SelectedField = "Pine Tree Forest"
+    State.AutoAttach = true
+    State.AutoFarm = true
+    State.AutoPlanters = true
+    State.AutoSprout = true
+    State.AutoWealthClock = true
+    State.AutoConvert = true
+    State.AutoClaimHive = true
+    State.CollectTokens = true
+
+    State.PlanterStatus = "Skanuję plantery (100%)..."
+    State.SproutStatus = "Sprouty: Szukam..."
+    State.QuestStatus = "Questy: Wyłączone (Watchdog reset)"
+    State.PuffStatus = "Puffshroom: OFF"
+    State.BloomStatus = "Bloom: OFF"
+    State.BloomsOnFieldStatus = "Blooms Field: OFF"
+
+    wd.resets = wd.resets + 1
+    wd.armed = false
+    State.Status = "🔄 Watchdog #" .. tostring(wd.resets) .. ": wznowiono Pine Tree Forest"
+    pcall(saveConfig, true)
+    pcall(refreshUI)
+end
+
+task.spawn(function()
+    local wd = State._watchdog
+    while Active do
+        local shouldWatch = isFarmingActive() or BusyWithPlanter or BusyWithQuestAction or State.ForceConvert or ClaimingHiveNow
+        if not shouldWatch then
+            wd.armed = false
+            wd.anchorPos = nil
+            wd.prevPol = nil
+            wd.polGain = 0
+            wd.prevKills = nil
+        else
+            local now = os.clock()
+            local root = select(1, getCharParts())
+            local pol = select(1, getCoreStats())
+            if (now - wd.lastStatsAt) >= 20.0 then
+                wd.lastStatsAt = now
+                pcall(fetchPlayerStatsSafe, false)
+            end
+            local kills = State._watchdog.sumKills(CachedStats)
+
+            if not wd.armed then
+                wd.armed = true
+                wd.lastActAt = now
+                wd.anchorPos = root and root.Position or nil
+                wd.prevPol = pol
+                wd.polGain = 0
+                wd.prevKills = kills
+            else
+                if root then
+                    if not wd.anchorPos then
+                        wd.anchorPos = root.Position
+                    elseif (root.Position - wd.anchorPos).Magnitude > 12 then
+                        wd.anchorPos = root.Position
+                        wd.lastActAt = now
+                    end
+                end
+                if wd.prevPol ~= nil and pol > wd.prevPol then
+                    wd.polGain = wd.polGain + (pol - wd.prevPol)
+                    if wd.polGain > 1000 then
+                        wd.polGain = 0
+                        wd.lastActAt = now
+                    end
+                end
+                wd.prevPol = pol
+                if kills ~= nil then
+                    if wd.prevKills ~= nil and kills > wd.prevKills then
+                        wd.lastActAt = now
+                    end
+                    wd.prevKills = kills
+                end
+                if (now - wd.lastActAt) >= 300.0 then
+                    pcall(State._watchdog.recover)
+                end
+            end
+        end
+        task.wait(1.0)
+    end
+end)
 
 pcall(refreshUI)
 local lastCfgPing = os.clock()
