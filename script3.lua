@@ -117,6 +117,7 @@ local FIELDS = {
 
 local QUEST_BEARS = {
     { name = "Black Bear",   tag = "0🐝",  note = "75 + powtarz." },
+    { name = "Brown Bear",   tag = "0🐝",  note = "powtarz. (4h)" },
     { name = "Mother Bear",  tag = "0🐝",  note = "14 questów"    },
     { name = "Panda Bear",   tag = "5🐝",  note = "28 questów"    },
     { name = "Science Bear", tag = "10🐝", note = "31 questów"    },
@@ -210,6 +211,106 @@ State._specSprout = {
     retryAt = 0,
     toyName = nil,
 }
+State._tokPrio = {
+    ready = false,
+    builtAt = 0,
+    byId = {
+        ["1472135114"] = 4, -- Honey Token (lowest priority)
+        ["1674871631"] = 2, -- Ticket
+    },
+    tiers = {
+        -- Tier 1: Critical / Rarest (always collected first)
+        ["star egg"]            = 1,
+        ["star treat"]          = 1,
+        ["gifted diamond egg"]  = 1,
+        ["gifted gold egg"]     = 1,
+        ["gifted silver egg"]   = 1,
+        ["gifted bronze egg"]   = 1,
+        ["mythic egg"]          = 1,
+        ["diamond egg"]         = 1,
+        ["gold egg"]            = 1,
+        ["silver egg"]          = 1,
+        ["bronze egg"]          = 1,
+        ["super smoothie"]      = 1,
+        ["atomic treat"]        = 1,
+        ["purple potion"]       = 1,
+        ["caustic wax"]         = 1,
+        ["swirled wax"]         = 1,
+        ["hard wax"]            = 1,
+        ["magic bean"]          = 1,
+        ["stinger"]             = 1,
+        ["cloud vial"]          = 1,
+        ["night bell"]          = 1,
+        -- Tier 2: High Priority
+        ["star jelly"]          = 2,
+        ["glitter"]             = 2,
+        ["moon charm"]          = 2,
+        ["neonberry"]           = 2,
+        ["bitterberry"]         = 2,
+        ["enzymes"]             = 2,
+        ["oil"]                 = 2,
+        ["glue"]                = 2,
+        ["red extract"]         = 2,
+        ["blue extract"]        = 2,
+        ["royal jelly"]         = 2,
+        ["ticket"]              = 2,
+    },
+}
+State._tokPrio.extractId = function(tex)
+    if not tex or tex == "" then return nil end
+    return tostring(tex):match("(%d+)")
+end
+State._tokPrio.buildMap = function()
+    local tp = State._tokPrio
+    local now = os.clock()
+    if tp.ready and (now - tp.builtAt) < 120.0 then return end
+    tp.builtAt = now
+    local count = 0
+    pcall(function()
+        local sg = PG and PG:FindFirstChild("ScreenGui")
+        local menus = sg and sg:FindFirstChild("Menus")
+        local ch = menus and menus:FindFirstChild("Children")
+        local eggs = ch and ch:FindFirstChild("Eggs")
+        if not eggs then return end
+        for _, row in ipairs(eggs:GetDescendants()) do
+            if row.Name == "EggRow" then
+                local tn = row:FindFirstChild("TypeName", true)
+                if tn and tn:IsA("TextLabel") and #tn.Text > 0 then
+                    local low = tn.Text:lower():gsub("^%s+", ""):gsub("%s+$", "")
+                    local tier = tp.tiers[low]
+                    if tier then
+                        for _, img in ipairs(row:GetDescendants()) do
+                            if img:IsA("ImageLabel") and img.Image ~= "" then
+                                local id = tp.extractId(img.Image)
+                                if id and not tp.byId[id] then
+                                    tp.byId[id] = tier
+                                    count = count + 1
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end)
+    if count > 0 then
+        tp.ready = true
+    end
+end
+State._tokPrio.getTier = function(tok)
+    local tp = State._tokPrio
+    if not tp.ready then tp.buildMap() end
+    local tex = nil
+    local fd = tok:FindFirstChild("FrontDecal") or tok:FindFirstChild("BackDecal") or tok:FindFirstChildWhichIsA("Decal")
+    if fd and fd:IsA("Decal") then
+        tex = fd.Texture
+    end
+    local id = tp.extractId(tex)
+    if id and tp.byId[id] then
+        return tp.byId[id]
+    end
+    return 3
+end
 State._bloomUI = {}
 State._ui = { btnMeta = {}, tabs = {}, pages = {} }
 State._planterCache = { owned = {}, foreign = {} }
@@ -844,7 +945,7 @@ local function findNearestFieldToken(fieldPos, fieldSize, myPos, dangerZones)
     local zones = dangerZones or getActiveDangerZones()
     local halfX = fieldSize.X * 0.47
     local halfZ = fieldSize.Z * 0.47
-    local bestTok, bestPos, bestDist = nil, nil, 99999
+    local bestTok, bestPos, bestTier, bestDist = nil, nil, 99, 99999
 
     for _, tok in ipairs(coll:GetChildren()) do
         if tok:IsA("BasePart") and tok.Transparency < 0.7 and not RecentlyTouchedTokens[tok] then
@@ -853,10 +954,12 @@ local function findNearestFieldToken(fieldPos, fieldSize, myPos, dangerZones)
                 and math.abs(tp.Z - fieldPos.Z) <= halfZ
                 and math.abs(tp.Y - fieldPos.Y) <= 18
                 and not isPosNearDanger(tp, zones) then
+                local tier = State._tokPrio.getTier(tok)
                 local dx = tp.X - myPos.X
                 local dz = tp.Z - myPos.Z
                 local d = math.sqrt(dx * dx + dz * dz)
-                if d < bestDist then
+                if tier < bestTier or (tier == bestTier and d < bestDist) then
+                    bestTier = tier
                     bestDist = d
                     bestTok = tok
                     bestPos = tp
@@ -943,7 +1046,7 @@ local function findNearestAnyToken(myPos, maxDist, dangerZones)
 
     local zones = dangerZones or getActiveDangerZones()
     local limit = maxDist or 150
-    local bestTok, bestPos, bestDist = nil, nil, limit
+    local bestTok, bestPos, bestTier, bestDist = nil, nil, 99, limit
 
     for _, tok in ipairs(coll:GetChildren()) do
         if tok:IsA("BasePart") and tok.Transparency < 0.7 and not RecentlyTouchedTokens[tok] then
@@ -952,10 +1055,14 @@ local function findNearestAnyToken(myPos, maxDist, dangerZones)
                 local dx = tp.X - myPos.X
                 local dz = tp.Z - myPos.Z
                 local d = math.sqrt(dx * dx + dz * dz)
-                if d < bestDist then
-                    bestDist = d
-                    bestTok = tok
-                    bestPos = tp
+                if d < limit then
+                    local tier = State._tokPrio.getTier(tok)
+                    if tier < bestTier or (tier == bestTier and d < bestDist) then
+                        bestTier = tier
+                        bestDist = d
+                        bestTok = tok
+                        bestPos = tp
+                    end
                 end
             end
         end
