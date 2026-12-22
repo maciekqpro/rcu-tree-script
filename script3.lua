@@ -215,6 +215,7 @@ State._specSprout = {
 State._tokPrio = {
     ready = false,
     builtAt = 0,
+    tokCache = setmetatable({}, { __mode = "k" }),
     byId = {
         ["1472135114"] = 4, -- Honey Token (lowest priority)
         ["1674871631"] = 2, -- Ticket
@@ -264,7 +265,7 @@ end
 State._tokPrio.buildMap = function()
     local tp = State._tokPrio
     local now = os.clock()
-    if tp.ready and (now - tp.builtAt) < 120.0 then return end
+    if tp.builtAt > 0 and (now - tp.builtAt) < (tp.ready and 120.0 or 15.0) then return end
     tp.builtAt = now
     local count = 0
     pcall(function()
@@ -296,10 +297,15 @@ State._tokPrio.buildMap = function()
     end)
     if count > 0 then
         tp.ready = true
+        table.clear(tp.tokCache)
     end
 end
 State._tokPrio.getTier = function(tok)
     local tp = State._tokPrio
+    local cached = tp.tokCache[tok]
+    if cached ~= nil then
+        return cached
+    end
     if not tp.ready then tp.buildMap() end
     local tex = nil
     local fd = tok:FindFirstChild("FrontDecal") or tok:FindFirstChild("BackDecal") or tok:FindFirstChildWhichIsA("Decal")
@@ -307,10 +313,9 @@ State._tokPrio.getTier = function(tok)
         tex = fd.Texture
     end
     local id = tp.extractId(tex)
-    if id and tp.byId[id] then
-        return tp.byId[id]
-    end
-    return 3
+    local tier = (id and tp.byId[id]) or 3
+    tp.tokCache[tok] = tier
+    return tier
 end
 State._bloomUI = {}
 State._ui = { btnMeta = {}, tabs = {}, pages = {} }
@@ -948,7 +953,7 @@ local function findNearestFieldToken(fieldPos, fieldSize, myPos, dangerZones)
     local zones = dangerZones or getActiveDangerZones()
     local halfX = fieldSize.X * 0.47
     local halfZ = fieldSize.Z * 0.47
-    local bestTok, bestPos, bestTier, bestDist = nil, nil, 99, 99999
+    local bestTok, bestPos, bestTier, bestDist2 = nil, nil, 99, 1e12
 
     for _, tok in ipairs(coll:GetChildren()) do
         if tok:IsA("BasePart") and tok.Transparency < 0.7 and not RecentlyTouchedTokens[tok] then
@@ -960,10 +965,10 @@ local function findNearestFieldToken(fieldPos, fieldSize, myPos, dangerZones)
                 local tier = State._tokPrio.getTier(tok)
                 local dx = tp.X - myPos.X
                 local dz = tp.Z - myPos.Z
-                local d = math.sqrt(dx * dx + dz * dz)
-                if tier < bestTier or (tier == bestTier and d < bestDist) then
+                local d2 = dx * dx + dz * dz
+                if tier < bestTier or (tier == bestTier and d2 < bestDist2) then
                     bestTier = tier
-                    bestDist = d
+                    bestDist2 = d2
                     bestTok = tok
                     bestPos = tp
                 end
@@ -1049,7 +1054,8 @@ local function findNearestAnyToken(myPos, maxDist, dangerZones)
 
     local zones = dangerZones or getActiveDangerZones()
     local limit = maxDist or 150
-    local bestTok, bestPos, bestTier, bestDist = nil, nil, 99, limit
+    local limit2 = limit * limit
+    local bestTok, bestPos, bestTier, bestDist2 = nil, nil, 99, limit2
 
     for _, tok in ipairs(coll:GetChildren()) do
         if tok:IsA("BasePart") and tok.Transparency < 0.7 and not RecentlyTouchedTokens[tok] then
@@ -1057,12 +1063,12 @@ local function findNearestAnyToken(myPos, maxDist, dangerZones)
             if math.abs(tp.Y - myPos.Y) <= 45 and not isPosNearDanger(tp, zones) then
                 local dx = tp.X - myPos.X
                 local dz = tp.Z - myPos.Z
-                local d = math.sqrt(dx * dx + dz * dz)
-                if d < limit then
+                local d2 = dx * dx + dz * dz
+                if d2 < limit2 then
                     local tier = State._tokPrio.getTier(tok)
-                    if tier < bestTier or (tier == bestTier and d < bestDist) then
+                    if tier < bestTier or (tier == bestTier and d2 < bestDist2) then
                         bestTier = tier
-                        bestDist = d
+                        bestDist2 = d2
                         bestTok = tok
                         bestPos = tp
                     end
