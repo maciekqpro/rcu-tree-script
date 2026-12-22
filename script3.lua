@@ -133,8 +133,13 @@ local State = {
     AutoWealthClock   = true,
     AutoPlanters      = true,
     AutoSprout        = true,
+    AutoSpecSprout    = true,
     AutoPuffshroom    = false,
     AutoMeteor        = false,
+    AutoFireflies     = false,
+    AutoBooster       = true,
+    SelectedBooster   = "Wszystkie Boostery",
+    BoosterDrawerOpen = false,
     AutoBloom         = false,
     BloomsOnField     = false,
     SelectedBloomColor = "Any",
@@ -154,8 +159,11 @@ local State = {
     QuestStatus       = "Questy: Wyłączone (wybierz misia z szuflady)",
     PlanterStatus     = "Plantery: Skanuję...",
     SproutStatus      = "Sprouty: Szukam...",
+    SpecSproutStatus  = "Summon: Skanuję...",
     PuffStatus        = "Puffshroom: OFF",
     MeteorStatus      = "Meteor: OFF",
+    FireflyStatus     = "Fireflies: OFF",
+    BoosterStatus     = "Booster: Skanuję...",
     BloomStatus       = "Bloom: OFF",
     BloomsOnFieldStatus = "Blooms Field: OFF",
     ConvertedRuns     = 0,
@@ -182,6 +190,26 @@ State._bloomColors = {
 }
 State._bloom = { busy = false, mode = "global", model = nil, field = nil, pos = nil, sweepPos = nil, sweepUntil = 0 }
 State._meteor = { busy = false, target = nil, targetPos = nil, field = nil, waitStart = 0, lootUntil = 0, lootPos = nil, hits = 0, ignored = {} }
+State._firefly = { busy = false, field = nil, lootUntil = 0, touchedCount = 0, touched = {}, lastTouchAt = 0 }
+State._booster = {
+    busy = false,
+    used = 0,
+    lastScanAt = 0,
+    retryAt = {},
+    options = {
+        { name = "Wszystkie Boostery", short = "Wszystkie", toy = nil },
+        { name = "Field Booster",      short = "Field",     toy = "Field Booster" },
+        { name = "Red Field Booster",  short = "Red HQ",    toy = "Red Field Booster" },
+        { name = "Blue Field Booster", short = "Blue HQ",   toy = "Blue Field Booster" },
+    },
+}
+State._specSprout = {
+    busy = false,
+    used = 0,
+    lastScanAt = 0,
+    retryAt = 0,
+    toyName = nil,
+}
 State._bloomUI = {}
 State._ui = { btnMeta = {}, tabs = {}, pages = {} }
 State._planterCache = { owned = {}, foreign = {} }
@@ -238,8 +266,12 @@ local function saveConfig(activeFlag)
             autoWealthClock   = State.AutoWealthClock == true,
             autoPlanters      = State.AutoPlanters == true,
             autoSprout        = State.AutoSprout == true,
+            autoSpecSprout    = State.AutoSpecSprout == true,
             autoPuffshroom    = State.AutoPuffshroom == true,
             autoMeteor        = State.AutoMeteor == true,
+            autoFireflies     = State.AutoFireflies == true,
+            autoBooster       = State.AutoBooster == true,
+            selectedBooster   = State.SelectedBooster,
             autoBloom         = State.AutoBloom == true,
             bloomsOnField     = State.BloomsOnField == true,
             selectedBloomColor = State.SelectedBloomColor,
@@ -276,8 +308,19 @@ local function loadConfig()
     if type(dec.autoWealthClock) == "boolean" then State.AutoWealthClock = dec.autoWealthClock end
     if type(dec.autoPlanters) == "boolean" then State.AutoPlanters = dec.autoPlanters end
     if type(dec.autoSprout) == "boolean" then State.AutoSprout = dec.autoSprout end
+    if type(dec.autoSpecSprout) == "boolean" then State.AutoSpecSprout = dec.autoSpecSprout end
     if type(dec.autoPuffshroom) == "boolean" then State.AutoPuffshroom = dec.autoPuffshroom end
     if type(dec.autoMeteor) == "boolean" then State.AutoMeteor = dec.autoMeteor end
+    if type(dec.autoFireflies) == "boolean" then State.AutoFireflies = dec.autoFireflies end
+    if type(dec.autoBooster) == "boolean" then State.AutoBooster = dec.autoBooster end
+    if type(dec.selectedBooster) == "string" then
+        for _, opt in ipairs(State._booster.options) do
+            if opt.name == dec.selectedBooster then
+                State.SelectedBooster = dec.selectedBooster
+                break
+            end
+        end
+    end
     if type(dec.autoBloom) == "boolean" then State.AutoBloom = dec.autoBloom end
     if type(dec.bloomsOnField) == "boolean" then State.BloomsOnField = dec.bloomsOnField end
     if type(dec.selectedBloomColor) == "string" then
@@ -319,11 +362,11 @@ local PlanterInterruptAt = 0
 local setCollectorActive = function() end
 
 local function isFarmingActive()
-    return State.AutoFarm or State.AutoQuest or BusyWithSprout or PuffState.busy or State._meteor.busy or State._bloom.busy
+    return State.AutoFarm or State.AutoQuest or BusyWithSprout or PuffState.busy or State._meteor.busy or State._firefly.busy or State._bloom.busy
 end
 
 local function isAnyLoopActive()
-    return State.AutoFarm or State.ForceConvert or State.AutoQuest or State.AutoWealthClock or State.AutoPlanters or State.AutoSprout or State.AutoPuffshroom or State.AutoMeteor or State.AutoBloom or State.BloomsOnField or BusyWithPlanter or BusyWithSprout or PuffState.busy or State._meteor.busy or State._bloom.busy or ClaimingHiveNow
+    return State.AutoFarm or State.ForceConvert or State.AutoQuest or State.AutoWealthClock or State.AutoPlanters or State.AutoSprout or State.AutoSpecSprout or State.AutoPuffshroom or State.AutoMeteor or State.AutoFireflies or State.AutoBooster or State.AutoBloom or State.BloomsOnField or BusyWithPlanter or BusyWithSprout or PuffState.busy or State._meteor.busy or State._firefly.busy or State._booster.busy or State._specSprout.busy or State._bloom.busy or ClaimingHiveNow
 end
 
 -- ============================================================================
@@ -1187,12 +1230,12 @@ local QUEST_TO_BEAR = {
 }
 
 local MOB_INFO = {
-    ["Ladybug"]      = { fields = { "Mushroom Field", "Clover Field", "Strawberry Field" }, cd = 300, radius = 13 },
-    ["Rhino Beetle"] = { fields = { "Blue Flower Field", "Clover Field", "Bamboo Field", "Pineapple Patch" }, cd = 300, radius = 13 },
-    ["Scorpion"]     = { fields = { "Rose Field" }, cd = 1200, radius = 14 },
-    ["Mantis"]       = { fields = { "Pineapple Patch", "Pine Tree Forest" }, cd = 1200, radius = 14 },
-    ["Spider"]       = { fields = { "Spider Field" }, cd = 1800, radius = 16 },
-    ["Werewolf"]     = { fields = { "Pumpkin Patch", "Cactus Field", "Pine Tree Forest" }, cd = 3600, radius = 17 },
+    ["Ladybug"]      = { fields = { "Mushroom Field", "Clover Field", "Strawberry Field" }, cd = 300, radius = 26 },
+    ["Rhino Beetle"] = { fields = { "Blue Flower Field", "Clover Field", "Bamboo Field", "Pineapple Patch" }, cd = 300, radius = 26 },
+    ["Scorpion"]     = { fields = { "Rose Field" }, cd = 1200, radius = 28 },
+    ["Mantis"]       = { fields = { "Pineapple Patch", "Pine Tree Forest" }, cd = 1200, radius = 28 },
+    ["Spider"]       = { fields = { "Spider Field" }, cd = 1800, radius = 32 },
+    ["Werewolf"]     = { fields = { "Pumpkin Patch", "Cactus Field", "Pine Tree Forest" }, cd = 3600, radius = 34 },
 }
 
 local BOSS_OR_SPECIAL_MOBS = {
@@ -1213,7 +1256,19 @@ local CachedStats = nil
 local LastStatsFetchAt = 0
 local function fetchPlayerStatsSafe(force)
     local now = os.clock()
-    if not force and CachedStats and (now - LastStatsFetchAt) < 1.5 then
+    if not force and CachedStats then
+        if (now - LastStatsFetchAt) >= 3.0 and not State._perf.statsInFlight and RetrieveStatsRF and RetrieveStatsRF:IsA("RemoteFunction") then
+            State._perf.statsInFlight = true
+            LastStatsFetchAt = now
+            task.spawn(function()
+                local ok, res = pcall(function() return RetrieveStatsRF:InvokeServer() end)
+                if ok and type(res) == "table" then
+                    CachedStats = res
+                    LastStatsFetchAt = os.clock()
+                end
+                State._perf.statsInFlight = false
+            end)
+        end
         return CachedStats
     end
     if not (RetrieveStatsRF and RetrieveStatsRF:IsA("RemoteFunction")) then return CachedStats end
@@ -2101,7 +2156,7 @@ local function huntMobEntry(mobName, entry, remainingKillsNeeded)
 
     local st0 = fetchPlayerStatsSafe(true)
     local killsBefore = (st0 and st0.Totals and st0.Totals.Kills and st0.Totals.Kills[mobName]) or 0
-    local radius = (MOB_INFO[mobName] and MOB_INFO[mobName].radius) or 14
+    local radius = (MOB_INFO[mobName] and MOB_INFO[mobName].radius) or 28
     local fightEnd = os.clock() + 65.0
     local prevT = os.clock()
     local lastKillCheck = 0
@@ -2143,7 +2198,7 @@ local function huntMobEntry(mobName, entry, remainingKillsNeeded)
         local ang = now * 3.4
         local tx = math.clamp(mp.X + math.cos(ang) * radius, fPos.X - fSize.X * 0.45, fPos.X + fSize.X * 0.45)
         local tz = math.clamp(mp.Z + math.sin(ang) * radius, fPos.Z - fSize.Z * 0.45, fPos.Z + fSize.Z * 0.45)
-        local ty = math.max(standY + 2.8, mp.Y + 2.2)
+        local ty = math.max(standY + 5.6, mp.Y + 4.4)
 
         -- Also repel away from any secondary mob (e.g. 2nd Scorpion on Rose Field)
         for i = 2, #aliveList do
@@ -2151,10 +2206,10 @@ local function huntMobEntry(mobName, entry, remainingKillsNeeded)
             local dx = tx - m2Pos.X
             local dz = tz - m2Pos.Z
             local d2 = dx * dx + dz * dz
-            if d2 < 144 and d2 > 0.01 then
+            if d2 < 676 and d2 > 0.01 then
                 local d = math.sqrt(d2)
-                tx = math.clamp(m2Pos.X + (dx / d) * 13.0, fPos.X - fSize.X * 0.45, fPos.X + fSize.X * 0.45)
-                tz = math.clamp(m2Pos.Z + (dz / d) * 13.0, fPos.Z - fSize.Z * 0.45, fPos.Z + fSize.Z * 0.45)
+                tx = math.clamp(m2Pos.X + (dx / d) * 26.0, fPos.X - fSize.X * 0.45, fPos.X + fSize.X * 0.45)
+                tz = math.clamp(m2Pos.Z + (dz / d) * 26.0, fPos.Z - fSize.Z * 0.45, fPos.Z + fSize.Z * 0.45)
             end
         end
 
@@ -4164,6 +4219,608 @@ State._meteor.step = function()
     end
 end
 
+-- ============================================================================
+-- AUTO FIELD BOOSTER + BERRY DISPENSERS (2-IN-1 + LIVE COOLDOWNS)
+-- ============================================================================
+State._booster.getSelectedNames = function()
+    local sel = State.SelectedBooster or "Wszystkie Boostery"
+    local list = {}
+    if sel == "Wszystkie Boostery" then
+        list = { "Field Booster", "Red Field Booster", "Blue Field Booster" }
+    else
+        local found = false
+        for _, opt in ipairs(State._booster.options) do
+            if opt.toy and opt.name == sel then
+                list = { opt.toy }
+                found = true
+                break
+            end
+        end
+        if not found then
+            list = { "Field Booster", "Red Field Booster", "Blue Field Booster" }
+        end
+    end
+    -- 2-in-1: always include Blueberry & Strawberry Dispensers
+    table.insert(list, "Blueberry Dispenser")
+    table.insert(list, "Strawberry Dispenser")
+    return list
+end
+
+State._booster.getCooldownRem = function(toyName, stats)
+    local b = State._booster
+    local now = os.clock()
+    local remRetry = (b.retryAt[toyName] and math.max(0, b.retryAt[toyName] - now)) or 0
+
+    local toys = workspace:FindFirstChild("Toys")
+    local toy = toys and toys:FindFirstChild(toyName)
+    if not toy then
+        return math.max(remRetry, 60)
+    end
+
+    local cdObj = toy:FindFirstChild("Cooldown")
+    local cdSec = (cdObj and cdObj:IsA("NumberValue") and cdObj.Value > 0) and cdObj.Value or 3600
+    local remSrv = 0
+    if stats and type(stats.ToyTimes) == "table" and stats.ToyTimes[toyName] then
+        local lastUse = tonumber(stats.ToyTimes[toyName]) or 0
+        if lastUse > 0 then
+            remSrv = math.max(0, cdSec - (workspace:GetServerTimeNow() - lastUse))
+        end
+    end
+    return math.max(remRetry, remSrv)
+end
+
+State._booster.getPadPos = function(toy)
+    if not toy then return nil end
+    local plat = toy:FindFirstChild("Platform")
+    local circle = plat and plat:FindFirstChild("Circle")
+    if circle and circle:IsA("BasePart") then return circle.Position end
+    if plat and plat:IsA("BasePart") then return plat.Position end
+    local okP, cf = pcall(function() return toy:GetPivot() end)
+    if okP and cf then return cf.Position end
+    return nil
+end
+
+State._booster.getReadyAndMinCd = function(stats)
+    local names = State._booster.getSelectedNames()
+    local ready = {}
+    local minCd = 999999
+    for _, nm in ipairs(names) do
+        local rem = State._booster.getCooldownRem(nm, stats)
+        if rem <= 0 then
+            table.insert(ready, nm)
+        elseif rem < minCd then
+            minCd = rem
+        end
+    end
+    return ready, (minCd < 999999 and minCd or 0)
+end
+
+State._booster.formatCd = function(sec)
+    sec = math.max(0, math.floor(tonumber(sec) or 0))
+    local m = math.floor(sec / 60)
+    local s = sec % 60
+    return string.format("%dm %02ds", m, s)
+end
+
+State._booster.run = function()
+    local b = State._booster
+    if b.busy or not State.AutoBooster then return false end
+
+    local stats = fetchPlayerStatsSafe(false)
+    if not stats then return false end
+
+    local readyList, minCd = b.getReadyAndMinCd(stats)
+    if #readyList == 0 then
+        State.BoosterStatus = string.format("CD: %s (#%d)", b.formatCd(minCd), b.used)
+        return false
+    end
+
+    local toys = workspace:FindFirstChild("Toys")
+    if not toys then return false end
+
+    b.busy = true
+    BusyWithQuestAction = true
+    setCollectorActive(false)
+    local prevField = State.SelectedField
+    local anyUsed = false
+
+    local okRun, errRun = pcall(function()
+        for _, toyName in ipairs(readyList) do
+            if not (Active and State.AutoBooster) or State.ForceConvert or BusyWithPlanter then
+                break
+            end
+            local toy = toys:FindFirstChild(toyName)
+            local padPos = b.getPadPos(toy)
+            if toy and padPos then
+                local cdObj = toy:FindFirstChild("Cooldown")
+                local cdSec = (cdObj and cdObj:IsA("NumberValue") and cdObj.Value > 0) and cdObj.Value or 3600
+                local lastBefore = (stats.ToyTimes and tonumber(stats.ToyTimes[toyName])) or 0
+
+                State.BoosterStatus = "⚡ Lecę: " .. toyName
+                State.Status = "⚡ Lecę użyć " .. toyName .. "..."
+
+                local okMove = glideToPos(padPos, 175, function()
+                    return (not Active) or (not State.AutoBooster) or State.ForceConvert or BusyWithPlanter
+                end)
+                if not okMove then
+                    break
+                end
+
+                local root, hum = getCharParts()
+                if root then
+                    State._setPlatformStand(hum, false)
+                    State._setWalkAnim(hum, false)
+                    zeroVel(root)
+                end
+                task.wait(0.32)
+
+                -- Check ActivateButton for live server cooldown / E prompt
+                local vis, abTxt, ab = getActivateButtonText()
+                local lowAb = tostring(abTxt or ""):lower()
+                if vis and (lowAb:find("wait", 1, true) or lowAb:find("cooldown", 1, true) or lowAb:find("ready in", 1, true)) then
+                    local mm, ss = lowAb:match("(%d+):(%d+)")
+                    local onlyM = lowAb:match("(%d+)%s*m")
+                    local cdWait = (mm and ss) and (tonumber(mm) * 60 + tonumber(ss) + 3) or (onlyM and (tonumber(onlyM) * 60 + 5)) or 180
+                    b.retryAt[toyName] = os.clock() + cdWait
+                else
+                    -- Trigger via E / ActivateButton first, then fallback to ToyEvent if ToyTimes didn't update
+                    if VirtualInputMgr then
+                        pcall(function()
+                            VirtualInputMgr:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+                            task.wait(0.07)
+                            VirtualInputMgr:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+                        end)
+                    elseif vis and ab then
+                        clickButtonSafe(ab)
+                    end
+                    task.wait(0.45)
+
+                    local stMid = fetchPlayerStatsSafe(true)
+                    local lastMid = (stMid and stMid.ToyTimes and tonumber(stMid.ToyTimes[toyName])) or lastBefore
+                    if lastMid <= lastBefore and ToyEventEv then
+                        pcall(function() ToyEventEv:FireServer(toyName) end)
+                        task.wait(0.45)
+                        stMid = fetchPlayerStatsSafe(true)
+                        lastMid = (stMid and stMid.ToyTimes and tonumber(stMid.ToyTimes[toyName])) or lastMid
+                    end
+
+                    if stMid then stats = stMid end
+                    if lastMid > lastBefore or (workspace:GetServerTimeNow() - lastMid) < cdSec then
+                        b.used = b.used + 1
+                        b.retryAt[toyName] = nil
+                        anyUsed = true
+                        State.BoosterStatus = string.format("✅ %s (#%d)", toyName:gsub(" Field Booster", ""):gsub(" Dispenser", ""), b.used)
+                        State.Status = "⚡ Użyto " .. toyName .. "!"
+                        task.wait(0.25)
+                    else
+                        -- Locked (e.g. missing 25🐝 or Red/Blue HQ bees) -> back off 3 min so it won't loop
+                        b.retryAt[toyName] = os.clock() + 180.0
+                        State.BoosterStatus = "⏳ Niedostępny: " .. toyName:gsub(" Field Booster", ""):gsub(" Dispenser", "")
+                    end
+                end
+            else
+                b.retryAt[toyName] = os.clock() + 120.0
+            end
+        end
+    end)
+
+    if not okRun then
+        warn("[BSS Booster err]:", errRun)
+    end
+
+    setCharNoclip(false)
+    setCollectorActive(false)
+    State.SelectedField = prevField
+    BusyWithQuestAction = false
+    b.busy = false
+
+    local stEnd = fetchPlayerStatsSafe(false)
+    local rLeft, cLeft = b.getReadyAndMinCd(stEnd)
+    if #rLeft == 0 then
+        State.BoosterStatus = string.format("CD: %s (#%d)", b.formatCd(cLeft), b.used)
+    end
+    return anyUsed
+end
+
+-- ============================================================================
+-- AUTO SPECIAL SPROUT SUMMONER (LEGENDARY SPROUT — PRIORITY 4B, NO CONFLICTS)
+-- ============================================================================
+State._specSprout.findToy = function()
+    local toys = workspace:FindFirstChild("Toys")
+    if not toys then return nil, nil end
+    for _, nm in ipairs({ "Sprout Summoner", "Special Sprout Summoner" }) do
+        local t = toys:FindFirstChild(nm)
+        if t then return t, t.Name end
+    end
+    for _, ch in ipairs(toys:GetChildren()) do
+        local low = ch.Name:lower()
+        if low:find("sprout", 1, true) and low:find("summon", 1, true) then
+            return ch, ch.Name
+        end
+    end
+    return nil, nil
+end
+
+State._specSprout.getCooldownRem = function(stats)
+    local sp = State._specSprout
+    local now = os.clock()
+    local remRetry = math.max(0, (sp.retryAt or 0) - now)
+    local toy, toyName = sp.findToy()
+    if not toy then
+        return math.max(remRetry, 120), nil
+    end
+    sp.toyName = toyName
+    local cdObj = toy:FindFirstChild("Cooldown")
+    local cdSec = (cdObj and cdObj:IsA("NumberValue") and cdObj.Value > 0) and cdObj.Value or 57600
+    local remSrv = 0
+    if stats and type(stats.ToyTimes) == "table" then
+        local lastUse = tonumber(stats.ToyTimes[toyName] or stats.ToyTimes["Sprout Summoner"] or stats.ToyTimes["Special Sprout Summoner"]) or 0
+        if lastUse > 0 then
+            remSrv = math.max(0, cdSec - (workspace:GetServerTimeNow() - lastUse))
+        end
+    end
+    return math.max(remRetry, remSrv), toyName
+end
+
+State._specSprout.formatCd = function(sec)
+    sec = math.max(0, math.floor(tonumber(sec) or 0))
+    local h = math.floor(sec / 3600)
+    local m = math.floor((sec % 3600) / 60)
+    local s = sec % 60
+    if h > 0 then
+        return string.format("%dh %02dm", h, m)
+    end
+    return string.format("%dm %02ds", m, s)
+end
+
+State._specSprout.run = function()
+    local sp = State._specSprout
+    if sp.busy or not State.AutoSpecSprout then return false end
+
+    local stats = fetchPlayerStatsSafe(false)
+    if not stats then return false end
+
+    local remCd, toyName = sp.getCooldownRem(stats)
+    if remCd > 0 or not toyName then
+        State.SpecSproutStatus = string.format("CD: %s (#%d)", sp.formatCd(remCd), sp.used)
+        return false
+    end
+
+    local toy = sp.findToy()
+    local padPos = State._booster.getPadPos(toy)
+    if not (toy and padPos) then
+        sp.retryAt = os.clock() + 120.0
+        return false
+    end
+
+    sp.busy = true
+    BusyWithQuestAction = true
+    setCollectorActive(false)
+    local prevField = State.SelectedField
+    local activated = false
+
+    local okRun, errRun = pcall(function()
+        local cdObj = toy:FindFirstChild("Cooldown")
+        local cdSec = (cdObj and cdObj:IsA("NumberValue") and cdObj.Value > 0) and cdObj.Value or 57600
+        local lastBefore = (stats.ToyTimes and tonumber(stats.ToyTimes[toyName])) or 0
+
+        State.SpecSproutStatus = "🌟 Lecę na Summoner..."
+        State.Status = "🌟 Lecę odpalić Special Sprout Summoner..."
+
+        local okMove = glideToPos(padPos, 175, function()
+            return (not Active) or (not State.AutoSpecSprout) or State.ForceConvert or BusyWithPlanter
+        end)
+        if not okMove then return end
+
+        local root, hum = getCharParts()
+        if root then
+            State._setPlatformStand(hum, false)
+            State._setWalkAnim(hum, false)
+            zeroVel(root)
+        end
+        task.wait(0.35)
+
+        local vis, abTxt, ab = getActivateButtonText()
+        local lowAb = tostring(abTxt or ""):lower()
+        if vis and (lowAb:find("wait", 1, true) or lowAb:find("cooldown", 1, true) or lowAb:find("ready in", 1, true)) then
+            local hh, mm, ss = lowAb:match("(%d+):(%d+):(%d+)")
+            local m2, s2 = lowAb:match("(%d+):(%d+)")
+            local onlyH = lowAb:match("(%d+)%s*h")
+            local onlyM = lowAb:match("(%d+)%s*m")
+            local waitSec = 300
+            if hh and mm and ss then
+                waitSec = tonumber(hh) * 3600 + tonumber(mm) * 60 + tonumber(ss) + 5
+            elseif m2 and s2 then
+                waitSec = tonumber(m2) * 60 + tonumber(s2) + 5
+            elseif onlyH then
+                waitSec = tonumber(onlyH) * 3600 + (tonumber(onlyM) or 0) * 60 + 5
+            elseif onlyM then
+                waitSec = tonumber(onlyM) * 60 + 5
+            end
+            sp.retryAt = os.clock() + waitSec
+            State.SpecSproutStatus = string.format("CD: %s (#%d)", sp.formatCd(waitSec), sp.used)
+            return
+        end
+
+        if VirtualInputMgr then
+            pcall(function()
+                VirtualInputMgr:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+                task.wait(0.08)
+                VirtualInputMgr:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+            end)
+        elseif vis and ab then
+            clickButtonSafe(ab)
+        end
+        task.wait(0.5)
+
+        local stMid = fetchPlayerStatsSafe(true)
+        local lastMid = (stMid and stMid.ToyTimes and tonumber(stMid.ToyTimes[toyName])) or lastBefore
+        if lastMid <= lastBefore and ToyEventEv then
+            pcall(function() ToyEventEv:FireServer(toyName) end)
+            task.wait(0.5)
+            stMid = fetchPlayerStatsSafe(true)
+            lastMid = (stMid and stMid.ToyTimes and tonumber(stMid.ToyTimes[toyName])) or lastMid
+        end
+
+        if lastMid > lastBefore or (workspace:GetServerTimeNow() - lastMid) < cdSec then
+            sp.used = sp.used + 1
+            sp.retryAt = 0
+            activated = true
+            State.SpecSproutStatus = string.format("✅ Odpalono (#%d)", sp.used)
+            State.Status = "🌟 Odpalono Special Sprout Summoner!"
+            task.wait(0.3)
+        else
+            -- Locked or server cooldown / missing badge -> back off 3 min
+            sp.retryAt = os.clock() + 180.0
+            State.SpecSproutStatus = "⏳ Niedostępny (CD/blokada)"
+        end
+    end)
+
+    if not okRun then
+        warn("[BSS SpecSprout err]:", errRun)
+    end
+
+    setCharNoclip(false)
+    setCollectorActive(false)
+    State.SelectedField = prevField
+    BusyWithQuestAction = false
+    sp.busy = false
+    return activated
+end
+
+-- ============================================================================
+-- AUTO FIREFLIES (GROUNDED ONLY ON 1 FIELD -> 5S TOKEN LOOT -> RE-CHECK)
+-- ============================================================================
+State._firefly.getPos = function(obj)
+    if not obj or not obj.Parent then return nil end
+    if obj:IsA("BasePart") then return obj.Position end
+    local pp = obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)
+    if pp then return pp.Position end
+    local okP, cf = pcall(function() return obj:GetPivot() end)
+    if okP and cf then return cf.Position end
+    return nil
+end
+
+State._firefly.isFirefly = function(obj)
+    if not (obj and obj.Parent and (obj:IsA("BasePart") or obj:IsA("Model"))) then return false end
+    return obj.Name == "Firefly" or obj.Name:lower():find("firefly", 1, true) ~= nil
+end
+
+State._firefly.getGroundedOnField = function(fieldName)
+    local fPos, fSize = getFieldBounds(fieldName)
+    if not (fPos and fSize) then return {} end
+    local surfaceY = fPos.Y + (fSize.Y * 0.5)
+    local now = os.clock()
+    local ff = State._firefly
+    for k, t in pairs(ff.touched) do
+        if (now - t) > 1.8 or not k or not k.Parent then
+            ff.touched[k] = nil
+        end
+    end
+
+    local out = {}
+    local function scan(folder)
+        if not folder then return end
+        for _, obj in ipairs(folder:GetChildren()) do
+            if ff.isFirefly(obj) and not ff.touched[obj] then
+                local pos = ff.getPos(obj)
+                if pos then
+                    local inX = math.abs(pos.X - fPos.X) <= (fSize.X * 0.52)
+                    local inZ = math.abs(pos.Z - fPos.Z) <= (fSize.Z * 0.52)
+                    -- Grounded filter ONLY: skip fireflies flying high above the field waiting to regroup
+                    local nearGround = (pos.Y >= (surfaceY - 3.5)) and (pos.Y <= (surfaceY + 9.0))
+                    if inX and inZ and nearGround then
+                        table.insert(out, { obj = obj, pos = pos })
+                    end
+                end
+            end
+        end
+    end
+
+    scan(workspace:FindFirstChild("NPCBees"))
+    if #out == 0 then
+        scan(workspace:FindFirstChild("Fireflies"))
+    end
+    return out
+end
+
+State._firefly.findField = function(unlockedBees)
+    local ff = State._firefly
+    local bestField, bestDist = nil, 999999
+    local root = select(1, getCharParts())
+    local myPos = root and root.Position or Vector3.zero
+
+    local function scan(folder)
+        if not folder then return end
+        for _, obj in ipairs(folder:GetChildren()) do
+            if ff.isFirefly(obj) and not ff.touched[obj] then
+                local pos = ff.getPos(obj)
+                if pos then
+                    local fName = getClosestFieldToPos(pos)
+                    local fPos, fSize = fName and getFieldBounds(fName)
+                    if fName and fPos and fSize and getFieldUnlockRequirement(fName) <= unlockedBees then
+                        local surfaceY = fPos.Y + (fSize.Y * 0.5)
+                        local inX = math.abs(pos.X - fPos.X) <= (fSize.X * 0.52)
+                        local inZ = math.abs(pos.Z - fPos.Z) <= (fSize.Z * 0.52)
+                        local nearGround = (pos.Y >= (surfaceY - 3.5)) and (pos.Y <= (surfaceY + 9.0))
+                        if inX and inZ and nearGround then
+                            local d = (pos - myPos).Magnitude
+                            if d < bestDist then
+                                bestDist = d
+                                bestField = fName
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    scan(workspace:FindFirstChild("NPCBees"))
+    if not bestField then
+        scan(workspace:FindFirstChild("Fireflies"))
+    end
+    return bestField
+end
+
+State._firefly.lootLoop = function()
+    local ff = State._firefly
+    local fieldName = ff.field
+    if not fieldName then return end
+    local fPos, fSize = getFieldBounds(fieldName)
+    if not (fPos and fSize) then return end
+    local standY = getFieldStandY(fPos, fSize)
+    local prevT = os.clock()
+
+    while Active and State.AutoFireflies and not State.ForceConvert and not BusyWithPlanter and not BusyWithQuestAction and os.clock() < ff.lootUntil do
+        local root, hum = getCharParts()
+        if not (root and hum and hum.Health > 0) then break end
+        setCollectorActive(true, hum)
+
+        local now = os.clock()
+        local dt = math.min(now - prevT, 0.033)
+        prevT = now
+        local rem = math.max(0, ff.lootUntil - now)
+        local zones = getActiveDangerZones()
+
+        State.FireflyStatus = string.format("✨ Dropy: %s (%.1fs)", tostring(fieldName):sub(1, 10), rem)
+        State.Status = string.format("✨ Zbieram tokeny z fireflies: %s (%.1fs)", tostring(fieldName), rem)
+
+        local tok = select(1, findNearestFieldToken(fPos, fSize, root.Position, zones))
+        local dest = nil
+        if tok and tok.Parent then
+            local tp = tok.Position
+            dest = Vector3.new(tp.X, standY, tp.Z)
+            if (Vector2.new(root.Position.X - dest.X, root.Position.Z - dest.Z)).Magnitude <= 3.8 then
+                RecentlyTouchedTokens[tok] = now
+            end
+        else
+            local ang = now * 3.8
+            dest = Vector3.new(
+                fPos.X + math.cos(ang) * math.min(18, fSize.X * 0.28),
+                standY,
+                fPos.Z + math.sin(ang) * math.min(18, fSize.Z * 0.28)
+            )
+        end
+        if #zones > 0 then
+            dest = pushPosSafeFromDanger(dest, fPos, fSize, zones)
+            dest = Vector3.new(dest.X, standY, dest.Z)
+        end
+        local dVec = Vector3.new(dest.X - root.Position.X, 0, dest.Z - root.Position.Z)
+        if dVec.Magnitude > 0.5 then
+            local nxt = root.Position + dVec.Unit * math.min(dVec.Magnitude, math.min(142 * dt, 4.7))
+            State._stepTo(root, hum, Vector3.new(nxt.X, standY, nxt.Z), dest, 4.8)
+        end
+        RunService.Heartbeat:Wait()
+    end
+    State._setWalkAnim(nil, false)
+end
+
+State._firefly.step = function()
+    local ff = State._firefly
+    local fieldName = ff.field
+    if not fieldName then return end
+    local fPos, fSize = getFieldBounds(fieldName)
+    if not (fPos and fSize) then
+        ff.busy = false
+        ff.field = nil
+        return
+    end
+
+    local grounded = ff.getGroundedOnField(fieldName)
+    if #grounded == 0 then
+        -- All grounded fireflies on this field touched! Collect tokens for 5 seconds
+        ff.lootUntil = os.clock() + 5.0
+        ff.lootLoop()
+        return
+    end
+
+    local root, hum = getCharParts()
+    if not (root and hum and hum.Health > 0) then
+        State.Status = "⏳ Czekam na respawn..."
+        task.wait(0.35)
+        return
+    end
+
+    -- Pick nearest grounded firefly on THIS field
+    local bestEntry, bestDist = nil, 999999
+    for _, entry in ipairs(grounded) do
+        local d = (Vector2.new(entry.pos.X - root.Position.X, entry.pos.Z - root.Position.Z)).Magnitude
+        if d < bestDist then
+            bestDist = d
+            bestEntry = entry
+        end
+    end
+    if not bestEntry then return end
+
+    local standY = getFieldStandY(fPos, fSize)
+    local targetPos = Vector3.new(bestEntry.pos.X, standY, bestEntry.pos.Z)
+    State.SelectedField = fieldName
+    State.FireflyStatus = string.format("✨ %s (%d | #%d)", tostring(fieldName):sub(1, 9), #grounded, ff.touchedCount)
+    State.Status = string.format("✨ Dotykam Fireflies: %s (zostało: %d)", tostring(fieldName), #grounded)
+
+    local flatDist = (Vector2.new(targetPos.X - root.Position.X, targetPos.Z - root.Position.Z)).Magnitude
+    if flatDist > 28 then
+        setCollectorActive(false)
+        glideToPos(targetPos, 160, function()
+            return (not Active) or (not State.AutoFireflies) or State.ForceConvert or BusyWithPlanter or BusyWithQuestAction
+        end)
+        return
+    end
+
+    -- Walk straight onto the grounded firefly until touched
+    setCollectorActive(true, hum)
+    local touchEnd = os.clock() + 1.4
+    local prevT = os.clock()
+    while Active and State.AutoFireflies and not State.ForceConvert and not BusyWithPlanter and not BusyWithQuestAction and os.clock() < touchEnd do
+        if not bestEntry.obj or not bestEntry.obj.Parent then break end
+        local lp = ff.getPos(bestEntry.obj)
+        if lp then
+            local surfaceY = fPos.Y + (fSize.Y * 0.5)
+            -- Stop chasing immediately if this firefly lifted off above the field
+            if lp.Y > (surfaceY + 9.0) then break end
+            targetPos = Vector3.new(lp.X, standY, lp.Z)
+        end
+        root, hum = getCharParts()
+        if not (root and hum and hum.Health > 0) then break end
+        local now = os.clock()
+        local dt = math.min(now - prevT, 0.033)
+        prevT = now
+        local dVec = Vector3.new(targetPos.X - root.Position.X, 0, targetPos.Z - root.Position.Z)
+        if dVec.Magnitude <= 3.5 then
+            task.wait(0.08)
+            break
+        end
+        local nxt = root.Position + dVec.Unit * math.min(dVec.Magnitude, math.min(138 * dt, 4.7))
+        State._stepTo(root, hum, Vector3.new(nxt.X, standY, nxt.Z), targetPos, 4.8)
+        RunService.Heartbeat:Wait()
+    end
+
+    ff.touched[bestEntry.obj] = os.clock()
+    ff.touchedCount = ff.touchedCount + 1
+    ff.lastTouchAt = os.clock()
+end
+
 task.spawn(function()
     local lastQuestScan = 0
     local lastWealthScan = 0
@@ -4262,8 +4919,60 @@ task.spawn(function()
                 State.MeteorStatus = "Meteor: OFF"
             end
 
+            -- Priority 2C: Auto Fireflies (grounded only on 1 field -> 5s token loot -> re-check)
+            if State.AutoFireflies and not BusyWithPlanter and not BusyWithQuestAction and not State._meteor.busy and not PuffState.busy then
+                local ff = State._firefly
+                local statsF = fetchPlayerStatsSafe()
+                local unlockedF = getUnlockedBeeCount(statsF)
+                if ff.busy then
+                    if ff.lootUntil > 0 then
+                        if os.clock() < ff.lootUntil then
+                            ff.lootLoop()
+                            return
+                        end
+                        ff.lootUntil = 0
+                        table.clear(ff.touched)
+                        local nxtField = ff.findField(unlockedF)
+                        if nxtField then
+                            ff.field = nxtField
+                            ff.step()
+                            return
+                        end
+                        ff.busy = false
+                        ff.field = nil
+                        State.SelectedField = State.SavedField or State.SelectedField
+                        State.FireflyStatus = string.format("Fireflies: Szukam... (#%d)", ff.touchedCount)
+                    elseif ff.field then
+                        ff.step()
+                        return
+                    else
+                        ff.busy = false
+                    end
+                else
+                    local fField = ff.findField(unlockedF)
+                    if fField then
+                        ff.field = fField
+                        ff.lootUntil = 0
+                        table.clear(ff.touched)
+                        ff.busy = true
+                        ff.step()
+                        return
+                    else
+                        State.FireflyStatus = string.format("Fireflies: Szukam... (#%d)", ff.touchedCount)
+                    end
+                end
+            elseif not State.AutoFireflies then
+                if State._firefly.busy then
+                    State._firefly.busy = false
+                    State._firefly.field = nil
+                    State._firefly.lootUntil = 0
+                    table.clear(State._firefly.touched)
+                end
+                State.FireflyStatus = "Fireflies: OFF"
+            end
+
             -- Priority 3: Auto Puffshroom (destroy puffshrooms -> 8s token loot while detecting chained spawns)
-            if State.AutoPuffshroom and not BusyWithPlanter and not BusyWithQuestAction and not BusyWithSprout and not State._meteor.busy and not State._bloom.busy then
+            if State.AutoPuffshroom and not BusyWithPlanter and not BusyWithQuestAction and not BusyWithSprout and not State._meteor.busy and not State._firefly.busy and not State._bloom.busy then
                 local statsP = fetchPlayerStatsSafe()
                 local unlockedP = getUnlockedBeeCount(statsP)
                 if PuffState.busy then
@@ -4354,7 +5063,7 @@ task.spawn(function()
                     b.sweepUntil = 0
                 end
 
-                if (State.AutoBloom or fieldBloomAllowed) and not (b.busy and b.mode == "quest") and not BusyWithPlanter and not BusyWithQuestAction and not BusyWithSprout and not PuffState.busy and not State._meteor.busy then
+                if (State.AutoBloom or fieldBloomAllowed) and not (b.busy and b.mode == "quest") and not BusyWithPlanter and not BusyWithQuestAction and not BusyWithSprout and not PuffState.busy and not State._meteor.busy and not State._firefly.busy then
                     local statsB = fetchPlayerStatsSafe()
                     local unlockedB = getUnlockedBeeCount(statsB)
                     if b.busy then
@@ -4436,7 +5145,7 @@ task.spawn(function()
             end
 
             -- Priority 4: Auto Sprout (farm until sprout destroyed, then collect tokens for 30s)
-            if State.AutoSprout and not BusyWithPlanter and not BusyWithQuestAction and not PuffState.busy and not State._meteor.busy and not State._bloom.busy then
+            if State.AutoSprout and not BusyWithPlanter and not BusyWithQuestAction and not PuffState.busy and not State._meteor.busy and not State._firefly.busy and not State._bloom.busy then
                 local statsS = fetchPlayerStatsSafe()
                 local unlockedS = getUnlockedBeeCount(statsS)
                 if BusyWithSprout then
@@ -4488,11 +5197,46 @@ task.spawn(function()
                 State.SproutStatus = "Sprouty: OFF"
             end
 
+            -- Priority 4B: Auto Special Sprout Summoner (only when no active sprout/event/planter/convert)
+            if State.AutoSpecSprout and not State.Converting and not State.ForceConvert and not BusyWithQuestAction and not BusyWithPlanter and not BusyWithSprout and not PuffState.busy and not State._meteor.busy and not State._firefly.busy and not State._bloom.busy and not State._booster.busy and not State._specSprout.busy then
+                if (os.clock() - State._specSprout.lastScanAt) >= 6.0 then
+                    State._specSprout.lastScanAt = os.clock()
+                    local stSp = fetchPlayerStatsSafe(false)
+                    local remSp = State._specSprout.getCooldownRem(stSp)
+                    if remSp <= 0 then
+                        State._specSprout.run()
+                        return
+                    else
+                        State.SpecSproutStatus = string.format("CD: %s (#%d)", State._specSprout.formatCd(remSp), State._specSprout.used)
+                    end
+                end
+            elseif not State.AutoSpecSprout then
+                State.SpecSproutStatus = "Summon: OFF"
+            end
+
             -- Priority 5: Wealth Clock outside AutoQuest (during AutoQuest it runs strictly between quests!)
-            if State.AutoWealthClock and not State.AutoQuest and not State.Converting and not State.ForceConvert and not BusyWithQuestAction and not BusyWithPlanter and not BusyWithSprout and not PuffState.busy and not State._meteor.busy and not State._bloom.busy and (os.clock() - lastWealthScan) >= 8.0 then
+            if State.AutoWealthClock and not State.AutoQuest and not State.Converting and not State.ForceConvert and not BusyWithQuestAction and not BusyWithPlanter and not BusyWithSprout and not PuffState.busy and not State._meteor.busy and not State._firefly.busy and not State._bloom.busy and not State._specSprout.busy and (os.clock() - lastWealthScan) >= 8.0 then
                 lastWealthScan = os.clock()
-                collectWealthClockIfReady()
-                return
+                if collectWealthClockIfReady() then
+                    return
+                end
+            end
+
+            -- Priority 5B: Auto Field Booster (runs cleanly when other tasks/events are idle & cooldown finished)
+            if State.AutoBooster and not State.Converting and not State.ForceConvert and not BusyWithQuestAction and not BusyWithPlanter and not BusyWithSprout and not PuffState.busy and not State._meteor.busy and not State._firefly.busy and not State._bloom.busy and not State._booster.busy then
+                if (os.clock() - State._booster.lastScanAt) >= 4.0 then
+                    State._booster.lastScanAt = os.clock()
+                    local stB = fetchPlayerStatsSafe(false)
+                    local rList, mCd = State._booster.getReadyAndMinCd(stB)
+                    if #rList > 0 then
+                        State._booster.run()
+                        return
+                    else
+                        State.BoosterStatus = string.format("CD: %s (#%d)", State._booster.formatCd(mCd), State._booster.used)
+                    end
+                end
+            elseif not State.AutoBooster then
+                State.BoosterStatus = "Booster: OFF"
             end
 
             -- Priority 5: Auto Quest (ignores manual AutoFarm when ON)
@@ -4663,6 +5407,11 @@ task.spawn(function()
             State._meteor.busy = false
             State._meteor.target = nil
             State._meteor.lootUntil = 0
+            State._firefly.busy = false
+            State._firefly.field = nil
+            State._firefly.lootUntil = 0
+            State._booster.busy = false
+            State._specSprout.busy = false
             State._bloom.busy = false
             GuiBusy = false
             State.Converting = false
@@ -5403,15 +6152,20 @@ do
 
     -- Card 4 (Bottom Right): Planters & Sprouts
     local ecoCard = State._ui.makeCard(dash, "🌿 PLANTERY & SPROUTY", UDim2.new(0, 338, 0, 218), UDim2.new(0, 298, 0, 166), 3)
-    PlantersBtn = makeBtn(ecoCard, "🪴 PLANTERS: ON", UDim2.new(0, 0, 0, 26), UDim2.new(0, 132, 0, 50), Theme.BtnBase)
+    PlantersBtn = makeBtn(ecoCard, "🪴 PLANTERS: ON", UDim2.new(0, 0, 0, 24), UDim2.new(0, 132, 0, 35), Theme.BtnBase)
     PlantersBtn.TextSize = 9
-    PlanterLbl  = State._ui.makeStatusBox(ecoCard, State.PlanterStatus, UDim2.new(0, 140, 0, 26), UDim2.new(1, -140, 0, 50), Theme.StatusMint)
+    PlanterLbl  = State._ui.makeStatusBox(ecoCard, State.PlanterStatus, UDim2.new(0, 140, 0, 24), UDim2.new(1, -140, 0, 35), Theme.StatusMint)
     PlanterLbl.TextSize = 8
 
-    SproutBtn   = makeBtn(ecoCard, "🌱 AUTO SPROUT: ON", UDim2.new(0, 0, 0, 86), UDim2.new(0, 132, 0, 50), Theme.BtnBase)
+    SproutBtn   = makeBtn(ecoCard, "🌱 AUTO SPROUT: ON", UDim2.new(0, 0, 0, 65), UDim2.new(0, 132, 0, 35), Theme.BtnBase)
     SproutBtn.TextSize = 9
-    SproutLbl   = State._ui.makeStatusBox(ecoCard, State.SproutStatus, UDim2.new(0, 140, 0, 86), UDim2.new(1, -140, 0, 50), Theme.StatusMint)
+    SproutLbl   = State._ui.makeStatusBox(ecoCard, State.SproutStatus, UDim2.new(0, 140, 0, 65), UDim2.new(1, -140, 0, 35), Theme.StatusMint)
     SproutLbl.TextSize = 9
+
+    State._ui.specSproutBtn = makeBtn(ecoCard, "🌟 LEG. SPROUT: ON", UDim2.new(0, 0, 0, 106), UDim2.new(0, 132, 0, 35), Theme.BtnBase)
+    State._ui.specSproutBtn.TextSize = 9
+    State._ui.specSproutLbl = State._ui.makeStatusBox(ecoCard, State.SpecSproutStatus, UDim2.new(0, 140, 0, 106), UDim2.new(1, -140, 0, 35), Theme.StatusAmber)
+    State._ui.specSproutLbl.TextSize = 8
 end
 
 -- WORLD & BLOOM PAGE: 3 Bento Cards (Bloom Petals + Puffshroom + Session Overview)
@@ -5449,7 +6203,26 @@ do
     State._ui.meteorBtn = meteorBtn
     State._ui.meteorLbl = meteorLbl
 
-    local ovCard = State._ui.makeCard(wp, "📡 PODGLĄD AKTYWNEJ SESJI", UDim2.new(0, 0, 0, 256), UDim2.new(1, 0, 0, 128), 3)
+    local ovCard = State._ui.makeCard(wp, "⚡ BOOSTER, ✨ FIREFLIES & SESJA", UDim2.new(0, 0, 0, 256), UDim2.new(1, 0, 0, 128), 3)
+    local bsDrawerBtn = makeBtn(ovCard, "⚡ Tryb: Wszystkie Boostery  ▼", UDim2.new(0, 0, 0, 22), UDim2.new(0, 156, 0, 24), Theme.BtnBase)
+    bsDrawerBtn.TextSize = 8
+    bsDrawerBtn.TextXAlignment = Enum.TextXAlignment.Left
+    Instance.new("UIPadding", bsDrawerBtn).PaddingLeft = UDim.new(0, 6)
+    local bsBtn = makeBtn(ovCard, "⚡ BOOSTER: ON", UDim2.new(0, 0, 0, 50), UDim2.new(0, 156, 0, 26), Theme.StatusMintDark)
+    bsBtn.TextSize = 9
+    local bsLbl = State._ui.makeStatusBox(ovCard, State.BoosterStatus, UDim2.new(0, 0, 0, 80), UDim2.new(0, 156, 0, 22), Theme.StatusAmber)
+    bsLbl.TextSize = 8
+    State._ui.boosterDrawerBtn = bsDrawerBtn
+    State._ui.boosterBtn = bsBtn
+    State._ui.boosterLbl = bsLbl
+
+    local ffBtn = makeBtn(ovCard, "✨ FIREFLIES: OFF", UDim2.new(0, 166, 0, 22), UDim2.new(0, 146, 0, 36), Theme.BtnBase)
+    ffBtn.TextSize = 9
+    local ffLbl = State._ui.makeStatusBox(ovCard, State.FireflyStatus, UDim2.new(0, 166, 0, 62), UDim2.new(0, 146, 0, 40), Theme.StatusAmber)
+    ffLbl.TextSize = 8
+    State._ui.fireflyBtn = ffBtn
+    State._ui.fireflyLbl = ffLbl
+
     local function makeMiniTile(xOff, w, cap, col)
         local box = Instance.new("Frame")
         box.Position = UDim2.new(0, xOff, 0, 24)
@@ -5491,9 +6264,9 @@ do
         vl.Parent = box
         return vl
     end
-    State._ui.wFieldLbl   = makeMiniTile(0,   196, "🗺️ AKTYWNE POLE",   Theme.TextPrimary)
-    State._ui.wPlanterLbl = makeMiniTile(208, 196, "🪴 STAN PLANTERÓW", Theme.StatusMint)
-    State._ui.wWatchLbl   = makeMiniTile(416, 196, "🛡️ WATCHDOG 5M",   Theme.CardStroke)
+    State._ui.wFieldLbl   = makeMiniTile(322, 92, "🗺️ POLE",      Theme.TextPrimary)
+    State._ui.wPlanterLbl = makeMiniTile(420, 92, "🪴 PLANTERY",  Theme.StatusMint)
+    State._ui.wWatchLbl   = makeMiniTile(518, 94, "🛡️ WATCHDOG",  Theme.CardStroke)
 
     State._bloomUI = {
         drawerBtn = bDrawerBtn,
@@ -5599,6 +6372,39 @@ do
     end
     State._bloomUI.drawerFrame = bDrawerFrame
     State._bloomUI.colorBtns = cBtns
+end
+
+do
+    local bsDrawer = Instance.new("ScrollingFrame")
+    bsDrawer.Size = UDim2.new(0, 220, 0, 126)
+    bsDrawer.Position = UDim2.new(0, 24, 0, 214)
+    bsDrawer.BackgroundColor3 = Theme.GlassDrawer
+    bsDrawer.BackgroundTransparency = Theme.DrawerTrans
+    bsDrawer.BorderSizePixel = 0
+    bsDrawer.ScrollBarThickness = 5
+    bsDrawer.ScrollBarImageColor3 = Theme.StatusAmber
+    bsDrawer.CanvasSize = UDim2.new(0, 0, 0, #State._booster.options * 28 + 10)
+    bsDrawer.Visible = false
+    bsDrawer.Active = true
+    bsDrawer.ZIndex = 46
+    bsDrawer.Parent = Main
+    Instance.new("UICorner", bsDrawer).CornerRadius = UDim.new(0, Theme.RadiusCard)
+    local bs = Instance.new("UIStroke", bsDrawer)
+    bs.Color = Theme.CardStroke
+    bs.Thickness = 1.2
+    bs.Transparency = 0.45
+
+    local opts = {}
+    for i, opt in ipairs(State._booster.options) do
+        local ob = makeBtn(bsDrawer, "  " .. opt.name,
+            UDim2.new(0, 8, 0, 6 + (i - 1) * 28), UDim2.new(1, -20, 0, 24), Theme.BtnBase)
+        ob.TextSize = 10
+        ob.TextXAlignment = Enum.TextXAlignment.Left
+        ob.ZIndex = 47
+        opts[opt.name] = { btn = ob, label = opt.name }
+    end
+    State._ui.boosterDrawerFrame = bsDrawer
+    State._ui.boosterOptBtns = opts
 end
 
 -- PERFORMANCE PAGE: Glassmorphic Bento Grid
@@ -5839,8 +6645,25 @@ local function refreshUI()
     QuestLbl.Text = State.QuestStatus
     PlanterLbl.Text = State.PlanterStatus
     SproutLbl.Text = State.SproutStatus
+    if State._ui.specSproutLbl then State._ui.specSproutLbl.Text = State.SpecSproutStatus end
     PuffLbl.Text = State.PuffStatus
     if State._ui.meteorLbl then State._ui.meteorLbl.Text = State.MeteorStatus end
+    if State._ui.fireflyLbl then State._ui.fireflyLbl.Text = State.FireflyStatus end
+    if State._ui.boosterLbl then State._ui.boosterLbl.Text = State.BoosterStatus end
+    if State._ui.boosterDrawerBtn then
+        State._ui.boosterDrawerBtn.Text = string.format("⚡ %s  %s", State.SelectedBooster, State.BoosterDrawerOpen and "▲" or "▼")
+    end
+    if State._ui.boosterDrawerFrame then
+        State._ui.boosterDrawerFrame.Visible = State.BoosterDrawerOpen
+        for name, info in pairs(State._ui.boosterOptBtns or {}) do
+            local sel = (State.SelectedBooster == name)
+            info.btn.Text = string.format(" %s %s", sel and "●" or " ", info.label)
+            State._ui.setBtnTheme(info.btn, sel and "on" or "off",
+                sel and Theme.AccentViolet or Theme.BtnBase,
+                sel and Theme.AccentHover or Theme.BtnHover,
+                Theme.CardStroke, sel and 0.30 or 0.78)
+        end
+    end
     if State._bloomUI.lbl then State._bloomUI.lbl.Text = State.BloomStatus end
     if State._ui.wFieldLbl then State._ui.wFieldLbl.Text = tostring(State.SelectedField) end
     if State._ui.wPlanterLbl then State._ui.wPlanterLbl.Text = tostring(State.PlanterStatus) end
@@ -5910,9 +6733,18 @@ local function refreshUI()
     syncPill(QuestBtn,       State.AutoQuest,       "📜 AUTO QUEST (" .. State.SelectedQuestBear .. "): ON", "📜 AUTO QUEST: OFF")
     syncPill(PlantersBtn,    State.AutoPlanters,    "🪴 PLANTERS: ON",    "🪴 PLANTERS: OFF", Theme.StatusMintDark, Theme.StatusMint)
     syncPill(SproutBtn,      State.AutoSprout,      "🌱 AUTO SPROUT: ON", "🌱 AUTO SPROUT: OFF", Theme.StatusMintDark, Theme.StatusMint)
+    if State._ui.specSproutBtn then
+        syncPill(State._ui.specSproutBtn, State.AutoSpecSprout, "🌟 LEG. SPROUT: ON", "🌟 LEG. SPROUT: OFF", Theme.AccentViolet, Theme.StatusAmber)
+    end
     syncPill(PuffBtn,        State.AutoPuffshroom,  "🍄 PUFFSHROOM: ON",  "🍄 PUFFSHROOM: OFF")
     if State._ui.meteorBtn then
         syncPill(State._ui.meteorBtn, State.AutoMeteor, "☄️ AUTO METEOR: ON", "☄️ AUTO METEOR: OFF", Theme.AccentViolet, Theme.StatusAmber)
+    end
+    if State._ui.fireflyBtn then
+        syncPill(State._ui.fireflyBtn, State.AutoFireflies, "✨ FIREFLIES: ON", "✨ FIREFLIES: OFF", Theme.AccentViolet, Theme.StatusAmber)
+    end
+    if State._ui.boosterBtn then
+        syncPill(State._ui.boosterBtn, State.AutoBooster, "⚡ BOOSTER: ON", "⚡ BOOSTER: OFF", Theme.StatusMintDark, Theme.StatusMint)
     end
 
     if State._bloomUI.btn then
@@ -5936,8 +6768,11 @@ local function shutdownAll()
     State.AutoQuest = false
     State.AutoPlanters = false
     State.AutoSprout = false
+    State.AutoSpecSprout = false
     State.AutoPuffshroom = false
     State.AutoMeteor = false
+    State.AutoFireflies = false
+    State.AutoBooster = false
     State.AutoBloom = false
     State.BloomsOnField = false
     State.ForceConvert = false
@@ -5947,6 +6782,12 @@ local function shutdownAll()
     State._meteor.busy = false
     State._meteor.target = nil
     State._meteor.lootUntil = 0
+    State._firefly.busy = false
+    State._firefly.field = nil
+    State._firefly.lootUntil = 0
+    table.clear(State._firefly.touched)
+    State._booster.busy = false
+    State._specSprout.busy = false
     State._bloom.busy = false
     GuiBusy = false
     State._setPlatformStand(select(2, getCharParts()), false)
@@ -6168,6 +7009,78 @@ if State._ui.meteorBtn then
     end)
 end
 
+if State._ui.boosterDrawerBtn then
+    State._ui.boosterDrawerBtn.MouseButton1Click:Connect(function()
+        State.BoosterDrawerOpen = not State.BoosterDrawerOpen
+        if State.BoosterDrawerOpen then
+            State.DrawerOpen = false
+            State.BearDrawerOpen = false
+            State.BloomDrawerOpen = false
+        end
+        refreshUI()
+    end)
+    for name, info in pairs(State._ui.boosterOptBtns or {}) do
+        info.btn.MouseButton1Click:Connect(function()
+            State.SelectedBooster = name
+            State.BoosterDrawerOpen = false
+            State._booster.lastScanAt = 0
+            table.clear(State._booster.retryAt)
+            State.BoosterStatus = State.AutoBooster and ("Booster: " .. name) or "Booster: OFF"
+            saveConfig(true)
+            refreshUI()
+        end)
+    end
+end
+
+if State._ui.boosterBtn then
+    State._ui.boosterBtn.MouseButton1Click:Connect(function()
+        State.AutoBooster = not State.AutoBooster
+        State._booster.lastScanAt = 0
+        table.clear(State._booster.retryAt)
+        if not State.AutoBooster then
+            State._booster.busy = false
+            State.BoosterStatus = "Booster: OFF"
+        else
+            State.BoosterStatus = "Booster: Skanuję..."
+        end
+        saveConfig(true)
+        refreshUI()
+    end)
+end
+
+if State._ui.specSproutBtn then
+    State._ui.specSproutBtn.MouseButton1Click:Connect(function()
+        State.AutoSpecSprout = not State.AutoSpecSprout
+        State._specSprout.lastScanAt = 0
+        State._specSprout.retryAt = 0
+        if not State.AutoSpecSprout then
+            State._specSprout.busy = false
+            State.SpecSproutStatus = "Summon: OFF"
+        else
+            State.SpecSproutStatus = "Summon: Skanuję..."
+        end
+        saveConfig(true)
+        refreshUI()
+    end)
+end
+
+if State._ui.fireflyBtn then
+    State._ui.fireflyBtn.MouseButton1Click:Connect(function()
+        State.AutoFireflies = not State.AutoFireflies
+        if not State.AutoFireflies then
+            State._firefly.busy = false
+            State._firefly.field = nil
+            State._firefly.lootUntil = 0
+            table.clear(State._firefly.touched)
+            State.FireflyStatus = "Fireflies: OFF"
+        else
+            State.FireflyStatus = string.format("Fireflies: Szukam... (#%d)", State._firefly.touchedCount or 0)
+        end
+        saveConfig(true)
+        refreshUI()
+    end)
+end
+
 if State._bloomUI.drawerBtn then
     State._bloomUI.drawerBtn.MouseButton1Click:Connect(function()
         State.BloomDrawerOpen = not State.BloomDrawerOpen
@@ -6284,8 +7197,11 @@ State._watchdog.recover = function()
     State.AutoWealthClock = false
     State.AutoPlanters = false
     State.AutoSprout = false
+    State.AutoSpecSprout = false
     State.AutoPuffshroom = false
     State.AutoMeteor = false
+    State.AutoFireflies = false
+    State.AutoBooster = false
     State.AutoBloom = false
     State.BloomsOnField = false
     State.AutoAttach = false
@@ -6314,6 +7230,14 @@ State._watchdog.recover = function()
     State._meteor.lootUntil = 0
     State._meteor.lootPos = nil
     if State._meteor.ignored then table.clear(State._meteor.ignored) end
+    State._firefly.busy = false
+    State._firefly.field = nil
+    State._firefly.lootUntil = 0
+    table.clear(State._firefly.touched)
+    State._booster.busy = false
+    table.clear(State._booster.retryAt)
+    State._specSprout.busy = false
+    State._specSprout.retryAt = 0
     State._bloom.busy = false
     State._bloom.model = nil
     State._bloom.field = nil
@@ -6345,16 +7269,24 @@ State._watchdog.recover = function()
     State.AutoFarm = true
     State.AutoPlanters = true
     State.AutoSprout = true
+    State.AutoSpecSprout = true
+    State._specSprout.lastScanAt = 0
     State.AutoWealthClock = true
+    State.AutoBooster = true
+    State.SelectedBooster = "Wszystkie Boostery"
+    State._booster.lastScanAt = 0
     State.AutoConvert = true
     State.AutoClaimHive = true
     State.CollectTokens = true
 
     State.PlanterStatus = "Skanuję plantery (100%)..."
     State.SproutStatus = "Sprouty: Szukam..."
+    State.SpecSproutStatus = "Summon: Skanuję..."
     State.QuestStatus = "Questy: Wyłączone (Watchdog reset)"
     State.PuffStatus = "Puffshroom: OFF"
     State.MeteorStatus = "Meteor: OFF"
+    State.FireflyStatus = "Fireflies: OFF"
+    State.BoosterStatus = "Booster: Skanuję..."
     State.BloomStatus = "Bloom: OFF"
     State.BloomsOnFieldStatus = "Blooms Field: OFF"
 
