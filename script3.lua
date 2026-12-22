@@ -150,6 +150,7 @@ local State = {
     BearDrawerOpen    = false,
     AutoAttach        = true,
     AutoClaimHive     = true,
+    SpeedHaste        = false,
     Minimized         = false,
     SelectedField     = "Pine Tree Forest",
     SavedField        = "Pine Tree Forest",
@@ -380,6 +381,7 @@ local function saveConfig(activeFlag)
             selectedQuestBear = State.SelectedQuestBear,
             autoAttach        = State.AutoAttach == true,
             autoClaimHive     = State.AutoClaimHive == true,
+            speedHaste        = State.SpeedHaste == true,
             minimized         = State.Minimized == true,
             activeSession     = (activeFlag ~= false),
             ts                = os.time(),
@@ -434,6 +436,7 @@ local function loadConfig()
     end
     if type(dec.autoAttach) == "boolean" then State.AutoAttach = dec.autoAttach end
     if type(dec.autoClaimHive) == "boolean" then State.AutoClaimHive = dec.autoClaimHive end
+    if type(dec.speedHaste) == "boolean" then State.SpeedHaste = dec.speedHaste end
     if type(dec.minimized) == "boolean" then State.Minimized = dec.minimized end
 
     local fresh = (os.time() - (tonumber(dec.ts) or 0)) < 7200
@@ -6241,15 +6244,18 @@ do
 
     -- Card 2 (Top Right Narrower): Quick Actions
     local quickCard = State._ui.makeCard(dash, "⚙️ QUICK ACTIONS", UDim2.new(0, 386, 0, 0), UDim2.new(0, 250, 0, 206), 3)
-    ConvBtn        = makeBtn(quickCard, "🍯 CONVERT: ON",   UDim2.new(0, 0, 0, 24),  UDim2.new(0.5, -4, 0, 36), Theme.BtnBase)
-    TokBtn         = makeBtn(quickCard, "🪙 TOKENY: ON",    UDim2.new(0.5, 4, 0, 24), UDim2.new(0.5, -4, 0, 36), Theme.BtnBase)
-    AttachBtn      = makeBtn(quickCard, "🔄 ATTACH: ON",    UDim2.new(0, 0, 0, 66),  UDim2.new(0.5, -4, 0, 36), Theme.BtnBase)
-    ClaimHiveBtn   = makeBtn(quickCard, "🏠 HIVE: ON",      UDim2.new(0.5, 4, 0, 66), UDim2.new(0.5, -4, 0, 36), Theme.BtnBase)
-    AllTokensBtn   = makeBtn(quickCard, "🧲 ALL TOK: OFF",  UDim2.new(0, 0, 0, 108), UDim2.new(0.5, -4, 0, 36), Theme.BtnBase)
-    WealthClockBtn = makeBtn(quickCard, "⏰ WEALTH: OFF",   UDim2.new(0.5, 4, 0, 108),UDim2.new(0.5, -4, 0, 36), Theme.BtnBase)
+    ConvBtn        = makeBtn(quickCard, "🍯 CONVERT: ON",   UDim2.new(0, 0, 0, 22),  UDim2.new(0.5, -4, 0, 28), Theme.BtnBase)
+    TokBtn         = makeBtn(quickCard, "🪙 TOKENY: ON",    UDim2.new(0.5, 4, 0, 22), UDim2.new(0.5, -4, 0, 28), Theme.BtnBase)
+    AttachBtn      = makeBtn(quickCard, "🔄 ATTACH: ON",    UDim2.new(0, 0, 0, 54),  UDim2.new(0.5, -4, 0, 28), Theme.BtnBase)
+    ClaimHiveBtn   = makeBtn(quickCard, "🏠 HIVE: ON",      UDim2.new(0.5, 4, 0, 54), UDim2.new(0.5, -4, 0, 28), Theme.BtnBase)
+    AllTokensBtn   = makeBtn(quickCard, "🧲 ALL TOK: OFF",  UDim2.new(0, 0, 0, 86), UDim2.new(0.5, -4, 0, 28), Theme.BtnBase)
+    WealthClockBtn = makeBtn(quickCard, "⏰ WEALTH: OFF",   UDim2.new(0.5, 4, 0, 86),UDim2.new(0.5, -4, 0, 28), Theme.BtnBase)
     ConvBtn.TextSize = 9; TokBtn.TextSize = 9; AttachBtn.TextSize = 9; ClaimHiveBtn.TextSize = 9; AllTokensBtn.TextSize = 9; WealthClockBtn.TextSize = 9
 
-    NowConvBtn = makeBtn(quickCard, "🏠 KONWERTUJ TERAZ W ULU", UDim2.new(0, 0, 0, 150), UDim2.new(1, 0, 0, 32), Theme.AccentViolet)
+    State._ui.speedBtn = makeBtn(quickCard, "💨 SPEED (HASTE x10): OFF", UDim2.new(0, 0, 0, 118), UDim2.new(1, 0, 0, 28), Theme.BtnBase)
+    State._ui.speedBtn.TextSize = 9
+
+    NowConvBtn = makeBtn(quickCard, "🏠 KONWERTUJ TERAZ W ULU", UDim2.new(0, 0, 0, 150), UDim2.new(1, 0, 0, 30), Theme.AccentViolet)
     NowConvBtn.TextSize = 10
     State._ui.setBtnTheme(NowConvBtn, "nowconv", Theme.AccentViolet, Theme.AccentHover, Theme.CardStroke, 0.42)
 
@@ -6844,6 +6850,9 @@ local function refreshUI()
     syncPill(ClaimHiveBtn,   State.AutoClaimHive,   "🏠 HIVE: ON",        "🏠 HIVE: OFF", Theme.StatusMintDark, Theme.StatusMint)
     syncPill(AllTokensBtn,   State.AllTokens,       "🧲 ALL TOK: ON",     "🧲 ALL TOK: OFF")
     syncPill(WealthClockBtn, State.AutoWealthClock, "⏰ WEALTH: ON",      "⏰ WEALTH: OFF")
+    if State._ui.speedBtn then
+        syncPill(State._ui.speedBtn, State.SpeedHaste, "💨 SPEED (HASTE x10): ON", "💨 SPEED (HASTE x10): OFF", Theme.StatusMintDark, Theme.StatusMint)
+    end
     syncPill(QuestBtn,       State.AutoQuest,       "📜 AUTO QUEST (" .. State.SelectedQuestBear .. "): ON", "📜 AUTO QUEST: OFF")
     syncPill(PlantersBtn,    State.AutoPlanters,    "🪴 PLANTERS: ON",    "🪴 PLANTERS: OFF", Theme.StatusMintDark, Theme.StatusMint)
     syncPill(SproutBtn,      State.AutoSprout,      "🌱 AUTO SPROUT: ON", "🌱 AUTO SPROUT: OFF", Theme.StatusMintDark, Theme.StatusMint)
@@ -6889,6 +6898,8 @@ local function shutdownAll()
     State.AutoBooster = false
     State.AutoBloom = false
     State.BloomsOnField = false
+    State.SpeedHaste = false
+    if State._speed and State._speed.restore then pcall(State._speed.restore) end
     State.ForceConvert = false
     BusyWithPlanter = false
     BusyWithSprout = false
@@ -7057,6 +7068,21 @@ WealthClockBtn.MouseButton1Click:Connect(function()
     saveConfig(true)
     refreshUI()
 end)
+
+if State._ui.speedBtn then
+    State._ui.speedBtn.MouseButton1Click:Connect(function()
+        State.SpeedHaste = not State.SpeedHaste
+        if State._speed then
+            if State.SpeedHaste then
+                pcall(State._speed.apply)
+            else
+                pcall(State._speed.restore)
+            end
+        end
+        saveConfig(true)
+        refreshUI()
+    end)
+end
 
 PlantersBtn.MouseButton1Click:Connect(function()
     State.AutoPlanters = not State.AutoPlanters
@@ -7467,6 +7493,64 @@ task.spawn(function()
             end
         end
         task.wait(1.0)
+    end
+end)
+
+State._speed = {
+    baseWS = nil,
+    savedWS = nil,
+    applied = false,
+}
+State._speed.getTarget = function(hum)
+    local cur = (hum and hum.WalkSpeed) or 28
+    -- Track unbuffed baseline while SpeedHaste is off or below known base
+    if not State._speed.applied and cur > 10 and cur <= 42 then
+        if not State._speed.baseWS or cur < State._speed.baseWS then
+            State._speed.baseWS = cur
+        end
+    end
+    local base = State._speed.baseWS or 30
+    -- BSS Haste x10 = 2.0x base speed (clamped to safe 56..72 range)
+    return math.clamp(math.floor(base * 2.0 + 0.5), 56, 72)
+end
+State._speed.apply = function()
+    local _, hum = getCharParts()
+    if not (hum and hum.Parent and hum.Health > 0) then return end
+    local target = State._speed.getTarget(hum)
+    if hum.WalkSpeed >= target then
+        -- Already at Haste x10 (or faster from Oil/Super Smoothie): do not touch
+        return
+    end
+    if not State._speed.applied or hum.WalkSpeed < target then
+        State._speed.savedWS = hum.WalkSpeed
+    end
+    hum.WalkSpeed = target
+    State._speed.applied = true
+end
+State._speed.restore = function()
+    local _, hum = getCharParts()
+    if State._speed.applied and hum and hum.Parent and hum.Health > 0 then
+        local ws = State._speed.savedWS or State._speed.baseWS or 28
+        if hum.WalkSpeed > ws then
+            pcall(function() hum.WalkSpeed = ws end)
+        end
+    end
+    State._speed.applied = false
+end
+
+task.spawn(function()
+    while Active do
+        if State.SpeedHaste then
+            pcall(State._speed.apply)
+        elseif State._speed.applied then
+            pcall(State._speed.restore)
+        else
+            local _, hum = getCharParts()
+            if hum and hum.Parent and hum.WalkSpeed > 10 and hum.WalkSpeed <= 42 then
+                State._speed.baseWS = hum.WalkSpeed
+            end
+        end
+        task.wait(0.1)
     end
 end)
 
