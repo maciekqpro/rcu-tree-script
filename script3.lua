@@ -138,6 +138,7 @@ local State = {
     AutoPuffshroom    = false,
     AutoMeteor        = false,
     AutoFireflies     = false,
+    AutoVicious       = false,
     AutoBooster       = true,
     SelectedBooster   = "Wszystkie Boostery",
     BoosterDrawerOpen = false,
@@ -165,6 +166,7 @@ local State = {
     PuffStatus        = "Puffshroom: OFF",
     MeteorStatus      = "Meteor: OFF",
     FireflyStatus     = "Fireflies: OFF",
+    ViciousStatus     = "Vicious: OFF",
     BoosterStatus     = "Booster: Skanuję...",
     BloomStatus       = "Bloom: OFF",
     BloomsOnFieldStatus = "Blooms Field: OFF",
@@ -193,6 +195,7 @@ State._bloomColors = {
 State._bloom = { busy = false, mode = "global", model = nil, field = nil, pos = nil, sweepPos = nil, sweepUntil = 0 }
 State._meteor = { busy = false, target = nil, targetPos = nil, field = nil, waitStart = 0, lootUntil = 0, lootPos = nil, hits = 0, ignored = {} }
 State._firefly = { busy = false, field = nil, lootUntil = 0, touchedCount = 0, touched = {}, lastTouchAt = 0 }
+State._vicious = { busy = false, field = nil, targetPos = nil, isThorn = false, kills = 0, lastScanAt = 0 }
 State._booster = {
     busy = false,
     used = 0,
@@ -377,6 +380,7 @@ local function saveConfig(activeFlag)
             autoPuffshroom    = State.AutoPuffshroom == true,
             autoMeteor        = State.AutoMeteor == true,
             autoFireflies     = State.AutoFireflies == true,
+            autoVicious       = State.AutoVicious == true,
             autoBooster       = State.AutoBooster == true,
             selectedBooster   = State.SelectedBooster,
             autoBloom         = State.AutoBloom == true,
@@ -420,6 +424,7 @@ local function loadConfig()
     if type(dec.autoPuffshroom) == "boolean" then State.AutoPuffshroom = dec.autoPuffshroom end
     if type(dec.autoMeteor) == "boolean" then State.AutoMeteor = dec.autoMeteor end
     if type(dec.autoFireflies) == "boolean" then State.AutoFireflies = dec.autoFireflies end
+    if type(dec.autoVicious) == "boolean" then State.AutoVicious = dec.autoVicious end
     if type(dec.autoBooster) == "boolean" then State.AutoBooster = dec.autoBooster end
     if type(dec.selectedBooster) == "string" then
         for _, opt in ipairs(State._booster.options) do
@@ -4981,6 +4986,129 @@ task.spawn(function()
                 end
             end
 
+            -- Priority 2A: Auto Rogue Vicious Bee (default OFF; detect active mob or WaitingThorn -> fly to its field)
+            if not State._vicious.find then
+                State._vicious.find = function(unlockedBees)
+                    local bestField, bestPos, bestThorn = nil, nil, false
+                    local monsters = workspace:FindFirstChild("Monsters")
+                    if monsters then
+                        for _, m in ipairs(monsters:GetChildren()) do
+                            if m:IsA("Model") then
+                                local mt = m:FindFirstChild("MonsterType")
+                                local low = (mt and tostring(mt.Value) or m.Name):lower()
+                                if low:find("vicious", 1, true) then
+                                    local hum = m:FindFirstChildOfClass("Humanoid")
+                                    local fin = m:FindFirstChild("Finished")
+                                    if (not hum or hum.Health > 0) and not (fin and fin:IsA("BoolValue") and fin.Value == true) then
+                                        local pos = nil
+                                        local pp = m.PrimaryPart or m:FindFirstChild("HumanoidRootPart") or m:FindFirstChildWhichIsA("BasePart")
+                                        if pp then
+                                            pos = pp.Position
+                                        else
+                                            local okB, cf = pcall(function() return m:GetBoundingBox() end)
+                                            if okB and cf then pos = cf.Position end
+                                        end
+                                        if pos then
+                                            local fName = getClosestFieldToPos(pos)
+                                            if fName and getFieldUnlockRequirement(fName) <= (unlockedBees or 0) then
+                                                return fName, pos, false
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                    local particles = workspace:FindFirstChild("Particles")
+                    if particles then
+                        local wts = particles:FindFirstChild("WTs") or particles
+                        for _, obj in ipairs(wts:GetChildren()) do
+                            if obj.Name == "WaitingThorn" or obj.Name:lower():find("waitingthorn", 1, true) then
+                                local pos = nil
+                                if obj:IsA("BasePart") then
+                                    pos = obj.Position
+                                elseif obj:IsA("Model") then
+                                    local pp = obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart")
+                                    if pp then pos = pp.Position end
+                                end
+                                if pos then
+                                    local fName = getClosestFieldToPos(pos)
+                                    if fName and getFieldUnlockRequirement(fName) <= (unlockedBees or 0) then
+                                        bestField, bestPos, bestThorn = fName, pos, true
+                                        break
+                                    end
+                                end
+                            end
+                        end
+                    end
+                    return bestField, bestPos, bestThorn
+                end
+                State._vicious.step = function()
+                    local v = State._vicious
+                    if not (v.busy and v.field) then return end
+                    local fPos, fSize = getFieldBounds(v.field)
+                    if not fPos then
+                        v.busy = false
+                        v.field = nil
+                        v.targetPos = nil
+                        return
+                    end
+                    State.SelectedField = v.field
+                    local standPos = v.targetPos or Vector3.new(fPos.X, getFieldStandY(fPos, fSize), fPos.Z)
+                    local root, hum = getCharParts()
+                    if not (root and hum and hum.Health > 0) then return end
+                    local dist = (Vector2.new(root.Position.X - standPos.X, root.Position.Z - standPos.Z)).Magnitude
+                    if v.isThorn then
+                        State.ViciousStatus = "⚔️ Thorn: " .. tostring(v.field)
+                        if dist > 6 then
+                            glideToPos(standPos, 145, function() return not State.AutoVicious or BusyWithPlanter or BusyWithQuestAction end)
+                        else
+                            State._stepTo(root, hum, Vector3.new(standPos.X, getFieldStandY(fPos, fSize), standPos.Z), standPos, 4.5)
+                            task.wait(0.25)
+                        end
+                    else
+                        State.ViciousStatus = "⚔️ Vicious: " .. tostring(v.field)
+                        if dist > 50 then
+                            glideToPos(Vector3.new(fPos.X, getFieldStandY(fPos, fSize), fPos.Z), 145, function() return not State.AutoVicious or BusyWithPlanter or BusyWithQuestAction end)
+                        else
+                            farmOneCycleOnField(v.field, "⚔️ VICIOUS | ")
+                        end
+                    end
+                end
+            end
+
+            if State.AutoVicious and not BusyWithPlanter and not BusyWithQuestAction then
+                local v = State._vicious
+                local statsV = fetchPlayerStatsSafe()
+                local unlockedV = getUnlockedBeeCount(statsV)
+                local vField, vPos, vThorn = v.find(unlockedV)
+                if vField then
+                    v.busy = true
+                    v.field = vField
+                    v.targetPos = vPos
+                    v.isThorn = vThorn == true
+                    v.step()
+                    return
+                elseif v.busy then
+                    v.busy = false
+                    v.field = nil
+                    v.targetPos = nil
+                    v.isThorn = false
+                    State.SelectedField = State.SavedField or State.SelectedField
+                    State.ViciousStatus = "Vicious: Szukam..."
+                else
+                    State.ViciousStatus = "Vicious: Szukam..."
+                end
+            elseif not State.AutoVicious then
+                if State._vicious.busy then
+                    State._vicious.busy = false
+                    State._vicious.field = nil
+                    State._vicious.targetPos = nil
+                    State._vicious.isThorn = false
+                end
+                State.ViciousStatus = "Vicious: OFF"
+            end
+
             -- Priority 2B: Auto Meteor Shower (1 locked circle -> wait impact -> 2s loot -> next circle)
             if State.AutoMeteor and not BusyWithPlanter and not BusyWithQuestAction then
                 local m = State._meteor
@@ -6329,25 +6457,32 @@ do
     State._ui.meteorBtn = meteorBtn
     State._ui.meteorLbl = meteorLbl
 
-    local ovCard = State._ui.makeCard(wp, "⚡ BOOSTER, ✨ FIREFLIES & SESJA", UDim2.new(0, 0, 0, 256), UDim2.new(1, 0, 0, 128), 3)
-    local bsDrawerBtn = makeBtn(ovCard, "⚡ Tryb: Wszystkie Boostery  ▼", UDim2.new(0, 0, 0, 22), UDim2.new(0, 156, 0, 24), Theme.BtnBase)
+    local ovCard = State._ui.makeCard(wp, "⚡ BOOSTER, ✨ FIREFLIES, ⚔️ VICIOUS & SESJA", UDim2.new(0, 0, 0, 256), UDim2.new(1, 0, 0, 128), 3)
+    local bsDrawerBtn = makeBtn(ovCard, "⚡ Tryb: Wszystkie Boostery  ▼", UDim2.new(0, 0, 0, 22), UDim2.new(0, 146, 0, 24), Theme.BtnBase)
     bsDrawerBtn.TextSize = 8
     bsDrawerBtn.TextXAlignment = Enum.TextXAlignment.Left
     Instance.new("UIPadding", bsDrawerBtn).PaddingLeft = UDim.new(0, 6)
-    local bsBtn = makeBtn(ovCard, "⚡ BOOSTER: ON", UDim2.new(0, 0, 0, 50), UDim2.new(0, 156, 0, 26), Theme.StatusMintDark)
+    local bsBtn = makeBtn(ovCard, "⚡ BOOSTER: ON", UDim2.new(0, 0, 0, 50), UDim2.new(0, 146, 0, 26), Theme.StatusMintDark)
     bsBtn.TextSize = 9
-    local bsLbl = State._ui.makeStatusBox(ovCard, State.BoosterStatus, UDim2.new(0, 0, 0, 80), UDim2.new(0, 156, 0, 22), Theme.StatusAmber)
+    local bsLbl = State._ui.makeStatusBox(ovCard, State.BoosterStatus, UDim2.new(0, 0, 0, 80), UDim2.new(0, 146, 0, 22), Theme.StatusAmber)
     bsLbl.TextSize = 8
     State._ui.boosterDrawerBtn = bsDrawerBtn
     State._ui.boosterBtn = bsBtn
     State._ui.boosterLbl = bsLbl
 
-    local ffBtn = makeBtn(ovCard, "✨ FIREFLIES: OFF", UDim2.new(0, 166, 0, 22), UDim2.new(0, 146, 0, 36), Theme.BtnBase)
-    ffBtn.TextSize = 9
-    local ffLbl = State._ui.makeStatusBox(ovCard, State.FireflyStatus, UDim2.new(0, 166, 0, 62), UDim2.new(0, 146, 0, 40), Theme.StatusAmber)
+    local ffBtn = makeBtn(ovCard, "✨ FIREFLIES: OFF", UDim2.new(0, 154, 0, 22), UDim2.new(0, 114, 0, 36), Theme.BtnBase)
+    ffBtn.TextSize = 8
+    local ffLbl = State._ui.makeStatusBox(ovCard, State.FireflyStatus, UDim2.new(0, 154, 0, 62), UDim2.new(0, 114, 0, 40), Theme.StatusAmber)
     ffLbl.TextSize = 8
     State._ui.fireflyBtn = ffBtn
     State._ui.fireflyLbl = ffLbl
+
+    local vicBtn = makeBtn(ovCard, "⚔️ VICIOUS: OFF", UDim2.new(0, 276, 0, 22), UDim2.new(0, 114, 0, 36), Theme.BtnBase)
+    vicBtn.TextSize = 8
+    local vicLbl = State._ui.makeStatusBox(ovCard, State.ViciousStatus, UDim2.new(0, 276, 0, 62), UDim2.new(0, 114, 0, 40), Theme.StatusRose)
+    vicLbl.TextSize = 8
+    State._ui.viciousBtn = vicBtn
+    State._ui.viciousLbl = vicLbl
 
     local function makeMiniTile(xOff, w, cap, col)
         local box = Instance.new("Frame")
@@ -6390,9 +6525,9 @@ do
         vl.Parent = box
         return vl
     end
-    State._ui.wFieldLbl   = makeMiniTile(322, 92, "🗺️ POLE",      Theme.TextPrimary)
-    State._ui.wPlanterLbl = makeMiniTile(420, 92, "🪴 PLANTERY",  Theme.StatusMint)
-    State._ui.wWatchLbl   = makeMiniTile(518, 94, "🛡️ WATCHDOG",  Theme.CardStroke)
+    State._ui.wFieldLbl   = makeMiniTile(398, 70, "🗺️ POLE",      Theme.TextPrimary)
+    State._ui.wPlanterLbl = makeMiniTile(474, 68, "🪴 PLANTERY",  Theme.StatusMint)
+    State._ui.wWatchLbl   = makeMiniTile(548, 64, "🛡️ WATCH",     Theme.CardStroke)
 
     State._bloomUI = {
         drawerBtn = bDrawerBtn,
@@ -6775,6 +6910,7 @@ local function refreshUI()
     PuffLbl.Text = State.PuffStatus
     if State._ui.meteorLbl then State._ui.meteorLbl.Text = State.MeteorStatus end
     if State._ui.fireflyLbl then State._ui.fireflyLbl.Text = State.FireflyStatus end
+    if State._ui.viciousLbl then State._ui.viciousLbl.Text = State.ViciousStatus end
     if State._ui.boosterLbl then State._ui.boosterLbl.Text = State.BoosterStatus end
     if State._ui.boosterDrawerBtn then
         State._ui.boosterDrawerBtn.Text = string.format("⚡ %s  %s", State.SelectedBooster, State.BoosterDrawerOpen and "▲" or "▼")
@@ -6872,6 +7008,9 @@ local function refreshUI()
     if State._ui.fireflyBtn then
         syncPill(State._ui.fireflyBtn, State.AutoFireflies, "✨ FIREFLIES: ON", "✨ FIREFLIES: OFF", Theme.AccentViolet, Theme.StatusAmber)
     end
+    if State._ui.viciousBtn then
+        syncPill(State._ui.viciousBtn, State.AutoVicious, "⚔️ VICIOUS: ON", "⚔️ VICIOUS: OFF", Theme.AccentViolet, Theme.StatusRose)
+    end
     if State._ui.boosterBtn then
         syncPill(State._ui.boosterBtn, State.AutoBooster, "⚡ BOOSTER: ON", "⚡ BOOSTER: OFF", Theme.StatusMintDark, Theme.StatusMint)
     end
@@ -6901,6 +7040,7 @@ local function shutdownAll()
     State.AutoPuffshroom = false
     State.AutoMeteor = false
     State.AutoFireflies = false
+    State.AutoVicious = false
     State.AutoBooster = false
     State.AutoBloom = false
     State.BloomsOnField = false
@@ -6917,6 +7057,10 @@ local function shutdownAll()
     State._firefly.field = nil
     State._firefly.lootUntil = 0
     table.clear(State._firefly.touched)
+    State._vicious.busy = false
+    State._vicious.field = nil
+    State._vicious.targetPos = nil
+    State._vicious.isThorn = false
     State._booster.busy = false
     State._specSprout.busy = false
     State._bloom.busy = false
@@ -7227,6 +7371,23 @@ if State._ui.fireflyBtn then
     end)
 end
 
+if State._ui.viciousBtn then
+    State._ui.viciousBtn.MouseButton1Click:Connect(function()
+        State.AutoVicious = not State.AutoVicious
+        if not State.AutoVicious then
+            State._vicious.busy = false
+            State._vicious.field = nil
+            State._vicious.targetPos = nil
+            State._vicious.isThorn = false
+            State.ViciousStatus = "Vicious: OFF"
+        else
+            State.ViciousStatus = "Vicious: Szukam..."
+        end
+        saveConfig(true)
+        refreshUI()
+    end)
+end
+
 if State._bloomUI.drawerBtn then
     State._bloomUI.drawerBtn.MouseButton1Click:Connect(function()
         State.BloomDrawerOpen = not State.BloomDrawerOpen
@@ -7347,6 +7508,7 @@ State._watchdog.recover = function()
     State.AutoPuffshroom = false
     State.AutoMeteor = false
     State.AutoFireflies = false
+    State.AutoVicious = false
     State.AutoBooster = false
     State.AutoBloom = false
     State.BloomsOnField = false
@@ -7380,6 +7542,10 @@ State._watchdog.recover = function()
     State._firefly.field = nil
     State._firefly.lootUntil = 0
     table.clear(State._firefly.touched)
+    State._vicious.busy = false
+    State._vicious.field = nil
+    State._vicious.targetPos = nil
+    State._vicious.isThorn = false
     State._booster.busy = false
     table.clear(State._booster.retryAt)
     State._specSprout.busy = false
