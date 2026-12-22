@@ -195,7 +195,7 @@ State._bloomColors = {
 State._bloom = { busy = false, mode = "global", model = nil, field = nil, pos = nil, sweepPos = nil, sweepUntil = 0 }
 State._meteor = { busy = false, target = nil, targetPos = nil, field = nil, waitStart = 0, lootUntil = 0, lootPos = nil, hits = 0, ignored = {} }
 State._firefly = { busy = false, field = nil, lootUntil = 0, touchedCount = 0, touched = {}, lastTouchAt = 0 }
-State._vicious = { busy = false, field = nil, targetPos = nil, isThorn = false, kills = 0, lastScanAt = 0 }
+State._vicious = { busy = false, field = nil, targetPos = nil, isThorn = false, kills = 0, lastScanAt = 0, lootUntil = 0, wasFighting = false, model = nil }
 State._booster = {
     busy = false,
     used = 0,
@@ -221,6 +221,7 @@ State._tokPrio = {
     tokCache = setmetatable({}, { __mode = "k" }),
     byId = {
         ["1472135114"] = 4, -- Honey Token (lowest priority)
+        ["2028574353"] = 4, -- Treat (lowest priority, same as Honey Token)
         ["1674871631"] = 2, -- Ticket
     },
     tiers = {
@@ -259,6 +260,8 @@ State._tokPrio = {
         ["blue extract"]        = 2,
         ["royal jelly"]         = 2,
         ["ticket"]              = 2,
+        -- Tier 4: Lowest Priority (collected last, same as Honey Token)
+        ["treat"]               = 4,
     },
 }
 State._tokPrio.extractId = function(tex)
@@ -4164,7 +4167,8 @@ State._meteor.findCircle = function(unlockedBees)
                 local pos = State._meteor.getPos(obj)
                 if pos then
                     local fName = getClosestFieldToPos(pos)
-                    local fPos, fSize = fName and getFieldBounds(fName)
+                    local fPos, fSize = nil, nil
+                    if fName then fPos, fSize = getFieldBounds(fName) end
                     if fName and fPos and fSize and getFieldUnlockRequirement(fName) <= unlockedBees then
                         local onField = (math.abs(pos.X - fPos.X) <= fSize.X * 0.60)
                             and (math.abs(pos.Z - fPos.Z) <= fSize.Z * 0.60)
@@ -4785,7 +4789,8 @@ State._firefly.findField = function(unlockedBees)
                 local pos = ff.getPos(obj)
                 if pos then
                     local fName = getClosestFieldToPos(pos)
-                    local fPos, fSize = fName and getFieldBounds(fName)
+                    local fPos, fSize = nil, nil
+                    if fName then fPos, fSize = getFieldBounds(fName) end
                     if fName and fPos and fSize and getFieldUnlockRequirement(fName) <= unlockedBees then
                         local surfaceY = fPos.Y + (fSize.Y * 0.5)
                         local inX = math.abs(pos.X - fPos.X) <= (fSize.X * 0.52)
@@ -4986,10 +4991,10 @@ task.spawn(function()
                 end
             end
 
-            -- Priority 2A: Auto Rogue Vicious Bee (default OFF; detect active mob or WaitingThorn -> fly to its field)
+            -- Priority 2A: Auto Rogue Vicious Bee (default OFF; detect active mob or WaitingThorn -> dodge red warning circles/spikes + keep away from bee -> 10s token loot on kill)
             if not State._vicious.find then
                 State._vicious.find = function(unlockedBees)
-                    local bestField, bestPos, bestThorn = nil, nil, false
+                    local bestField, bestPos, bestThorn, bestModel = nil, nil, false, nil
                     local monsters = workspace:FindFirstChild("Monsters")
                     if monsters then
                         for _, m in ipairs(monsters:GetChildren()) do
@@ -5011,7 +5016,7 @@ task.spawn(function()
                                         if pos then
                                             local fName = getClosestFieldToPos(pos)
                                             if fName and getFieldUnlockRequirement(fName) <= (unlockedBees or 0) then
-                                                return fName, pos, false
+                                                return fName, pos, false, m
                                             end
                                         end
                                     end
@@ -5034,15 +5039,109 @@ task.spawn(function()
                                 if pos then
                                     local fName = getClosestFieldToPos(pos)
                                     if fName and getFieldUnlockRequirement(fName) <= (unlockedBees or 0) then
-                                        bestField, bestPos, bestThorn = fName, pos, true
+                                        bestField, bestPos, bestThorn, bestModel = fName, pos, true, obj
                                         break
                                     end
                                 end
                             end
                         end
                     end
-                    return bestField, bestPos, bestThorn
+                    return bestField, bestPos, bestThorn, bestModel
                 end
+
+                State._vicious.getDangerZones = function(vPos, fPos, fSize)
+                    local zones = getActiveDangerZones()
+                    if vPos then
+                        table.insert(zones, { pos = vPos, r = 22.0 })
+                    end
+                    local function addHazardPart(p)
+                        if not (p and p:IsA("BasePart")) then return end
+                        if p.Transparency >= 0.92 then return end
+                        local nm = p.Name:lower()
+                        if nm:find("waitingthorn", 1, true) then return end
+                        local pp = p.Position
+                        if fPos and fSize then
+                            if math.abs(pp.X - fPos.X) > (fSize.X * 0.65)
+                                or math.abs(pp.Z - fPos.Z) > (fSize.Z * 0.65)
+                                or math.abs(pp.Y - fPos.Y) > 35 then
+                                return
+                            end
+                        end
+                        local isWarning = nm:find("warningdisk", 1, true)
+                            or nm:find("warning", 1, true)
+                            or nm:find("thorn", 1, true)
+                            or nm:find("spike", 1, true)
+                            or nm:find("impale", 1, true)
+                            or nm:find("vicious", 1, true)
+                        if not isWarning then
+                            local col = p.Color
+                            if col and col.R > 0.65 and col.G < 0.35 and col.B < 0.35 then
+                                local maxW = math.max(p.Size.X, p.Size.Z)
+                                if maxW >= 2.5 and maxW <= 30 then
+                                    isWarning = true
+                                end
+                            end
+                        end
+                        if isWarning then
+                            local rad = math.max(p.Size.X, p.Size.Z) * 0.5 + 8.5
+                            rad = math.clamp(rad, 11.0, 24.0)
+                            table.insert(zones, { pos = pp, r = rad })
+                        end
+                    end
+                    local particles = workspace:FindFirstChild("Particles")
+                    if particles then
+                        for _, ch in ipairs(particles:GetChildren()) do
+                            if ch:IsA("BasePart") then
+                                addHazardPart(ch)
+                            elseif ch.Name == "WTs" or ch:IsA("Folder") or ch:IsA("Model") then
+                                local nm = ch.Name:lower()
+                                if nm == "wts" or nm:find("thorn", 1, true) or nm:find("spike", 1, true) or nm:find("vicious", 1, true) or nm:find("warning", 1, true) then
+                                    for _, sub in ipairs(ch:GetDescendants()) do
+                                        if sub:IsA("BasePart") then
+                                            addHazardPart(sub)
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                    return zones
+                end
+
+                State._vicious.minClearance = function(pos, zones)
+                    local minC = 9999
+                    for _, z in ipairs(zones) do
+                        local dx = pos.X - z.pos.X
+                        local dz = pos.Z - z.pos.Z
+                        local c = math.sqrt(dx * dx + dz * dz) - z.r
+                        if c < minC then minC = c end
+                    end
+                    return minC
+                end
+
+                State._vicious.findSafeSpot = function(fPos, fSize, standY, myPos, zones)
+                    local halfX = fSize.X * 0.44
+                    local halfZ = fSize.Z * 0.44
+                    local bestPos = nil
+                    local bestScore = -999999
+                    local stepX = math.max(6, halfX * 2 / 7)
+                    local stepZ = math.max(6, halfZ * 2 / 7)
+                    for x = fPos.X - halfX, fPos.X + halfX, stepX do
+                        for z = fPos.Z - halfZ, fPos.Z + halfZ, stepZ do
+                            local cand = Vector3.new(x, standY, z)
+                            local clr = State._vicious.minClearance(cand, zones)
+                            local dist = math.sqrt((x - myPos.X) ^ 2 + (z - myPos.Z) ^ 2)
+                            -- Strongly prefer strictly outside all danger zones; tie-break by max clearance & low travel
+                            local score = (clr >= 0) and (1000 + math.min(clr, 18) * 12 - dist * 0.65) or (clr * 10 - dist * 0.1)
+                            if score > bestScore then
+                                bestScore = score
+                                bestPos = cand
+                            end
+                        end
+                    end
+                    return bestPos or Vector3.new(fPos.X, standY, fPos.Z)
+                end
+
                 State._vicious.step = function()
                     local v = State._vicious
                     if not (v.busy and v.field) then return end
@@ -5051,60 +5150,165 @@ task.spawn(function()
                         v.busy = false
                         v.field = nil
                         v.targetPos = nil
+                        v.model = nil
                         return
                     end
                     State.SelectedField = v.field
-                    local standPos = v.targetPos or Vector3.new(fPos.X, getFieldStandY(fPos, fSize), fPos.Z)
+                    local standY = getFieldStandY(fPos, fSize)
                     local root, hum = getCharParts()
                     if not (root and hum and hum.Health > 0) then return end
-                    local dist = (Vector2.new(root.Position.X - standPos.X, root.Position.Z - standPos.Z)).Magnitude
+
                     if v.isThorn then
+                        local standPos = v.targetPos or Vector3.new(fPos.X, standY, fPos.Z)
+                        local dist = (Vector2.new(root.Position.X - standPos.X, root.Position.Z - standPos.Z)).Magnitude
                         State.ViciousStatus = "⚔️ Thorn: " .. tostring(v.field)
                         if dist > 6 then
                             glideToPos(standPos, 145, function() return not State.AutoVicious or BusyWithPlanter or BusyWithQuestAction end)
                         else
-                            State._stepTo(root, hum, Vector3.new(standPos.X, getFieldStandY(fPos, fSize), standPos.Z), standPos, 4.5)
+                            State._stepTo(root, hum, Vector3.new(standPos.X, standY, standPos.Z), standPos, 4.5)
                             task.wait(0.25)
                         end
-                    else
-                        State.ViciousStatus = "⚔️ Vicious: " .. tostring(v.field)
-                        if dist > 50 then
-                            glideToPos(Vector3.new(fPos.X, getFieldStandY(fPos, fSize), fPos.Z), 145, function() return not State.AutoVicious or BusyWithPlanter or BusyWithQuestAction end)
-                        else
-                            farmOneCycleOnField(v.field, "⚔️ VICIOUS | ")
-                        end
+                        return
                     end
+
+                    -- Active Rogue Vicious Bee: stay on field, strictly dodge ALL red warning circles/spikes + keep away from bee
+                    local center = Vector3.new(fPos.X, standY, fPos.Z)
+                    local fDist = (Vector2.new(root.Position.X - center.X, root.Position.Z - center.Z)).Magnitude
+                    if fDist > math.max(fSize.X, fSize.Z) * 0.65 + 25 then
+                        State.ViciousStatus = "⚔️ Lecę: " .. tostring(v.field)
+                        glideToPos(center, 145, function() return not State.AutoVicious or BusyWithPlanter or BusyWithQuestAction end)
+                        return
+                    end
+
+                    State.ViciousStatus = "⚔️ Omijam kolce: " .. tostring(v.field)
+                    local loopEnd = os.clock() + 1.2
+                    local prevT = os.clock()
+                    local safeGoal = nil
+                    local lastScan = 0
+
+                    while Active and State.AutoVicious and not BusyWithPlanter and not BusyWithQuestAction and not State.ForceConvert and os.clock() < loopEnd do
+                        if v.model and not v.model.Parent then break end
+                        root, hum = getCharParts()
+                        if not (root and hum and hum.Health > 0) then break end
+                        local livePos = v.targetPos
+                        if v.model and v.model.Parent then
+                            local pp = v.model.PrimaryPart or v.model:FindFirstChild("HumanoidRootPart") or v.model:FindFirstChildWhichIsA("BasePart")
+                            if pp then livePos = pp.Position; v.targetPos = livePos end
+                        end
+
+                        local now = os.clock()
+                        local dt = math.min(now - prevT, 0.033)
+                        prevT = now
+                        local zones = State._vicious.getDangerZones(livePos, fPos, fSize)
+                        local curPos = root.Position
+                        local clrNow = State._vicious.minClearance(curPos, zones)
+
+                        if clrNow < 1.5 or not safeGoal or (now - lastScan) >= 0.25 or State._vicious.minClearance(safeGoal, zones) < 0 then
+                            lastScan = now
+                            if clrNow < 1.5 then
+                                safeGoal = State._vicious.findSafeSpot(fPos, fSize, standY, curPos, zones)
+                            else
+                                -- Safe right now: grab nearest strictly-safe token on field, else hold safe spot
+                                local tok, tokPos = findNearestFieldToken(fPos, fSize, curPos, zones)
+                                if tok and tokPos and State._vicious.minClearance(tokPos, zones) >= 0.5 then
+                                    safeGoal = Vector3.new(tokPos.X, standY, tokPos.Z)
+                                else
+                                    safeGoal = State._vicious.findSafeSpot(fPos, fSize, standY, curPos, zones)
+                                end
+                            end
+                        end
+
+                        if safeGoal then
+                            local diff = Vector3.new(safeGoal.X - curPos.X, standY - curPos.Y, safeGoal.Z - curPos.Z)
+                            local step = math.min(142 * dt, 4.8)
+                            local nextPos = (diff.Magnitude <= step) and Vector3.new(safeGoal.X, standY, safeGoal.Z) or (curPos + diff.Unit * step)
+                            nextPos = Vector3.new(
+                                math.clamp(nextPos.X, fPos.X - fSize.X * 0.45, fPos.X + fSize.X * 0.45),
+                                standY,
+                                math.clamp(nextPos.Z, fPos.Z - fSize.Z * 0.45, fPos.Z + fSize.Z * 0.45)
+                            )
+                            -- Never step into any warning disk / spike / Vicious Bee along the way
+                            if State._vicious.minClearance(nextPos, zones) < clrNow and clrNow < 4.0 then
+                                local alt = State._vicious.findSafeSpot(fPos, fSize, standY, curPos, zones)
+                                if alt then
+                                    safeGoal = alt
+                                    local aDiff = Vector3.new(alt.X - curPos.X, standY - curPos.Y, alt.Z - curPos.Z)
+                                    nextPos = (aDiff.Magnitude <= step) and alt or (curPos + aDiff.Unit * step)
+                                end
+                            end
+                            State._stepTo(root, hum, nextPos, safeGoal, 4.8)
+                        end
+                        RunService.Heartbeat:Wait()
+                    end
+                    State._setWalkAnim(hum, false)
                 end
             end
 
             if State.AutoVicious and not BusyWithPlanter and not BusyWithQuestAction then
                 local v = State._vicious
+                if v.lootUntil > 0 then
+                    local rem = math.ceil(v.lootUntil - os.clock())
+                    if rem > 0 and v.field then
+                        State.ViciousStatus = string.format("⚔️ Dropy: %s (%ds)", tostring(v.field), rem)
+                        farmOneCycleOnField(v.field, string.format("⚔️ Dropy %ds | ", rem))
+                        return
+                    end
+                    v.lootUntil = 0
+                    v.busy = false
+                    v.field = nil
+                    v.targetPos = nil
+                    v.isThorn = false
+                    v.wasFighting = false
+                    v.model = nil
+                    State.SelectedField = State.SavedField or State.SelectedField
+                    State.ViciousStatus = string.format("Vicious: Szukam... (#%d)", v.kills)
+                end
                 local statsV = fetchPlayerStatsSafe()
                 local unlockedV = getUnlockedBeeCount(statsV)
-                local vField, vPos, vThorn = v.find(unlockedV)
+                local vField, vPos, vThorn, vModel = v.find(unlockedV)
                 if vField then
                     v.busy = true
                     v.field = vField
                     v.targetPos = vPos
                     v.isThorn = vThorn == true
+                    v.model = vModel
+                    if not v.isThorn then
+                        v.wasFighting = true
+                    end
                     v.step()
+                    return
+                elseif v.busy and v.wasFighting and v.field then
+                    -- Vicious Bee defeated! Loot tokens on that field for 10 seconds
+                    v.kills = v.kills + 1
+                    v.wasFighting = false
+                    v.model = nil
+                    v.targetPos = nil
+                    v.isThorn = false
+                    v.lootUntil = os.clock() + 10.0
+                    State.ViciousStatus = string.format("⚔️ Dropy: %s (10s)", tostring(v.field))
+                    farmOneCycleOnField(v.field, "⚔️ Dropy 10s | ")
                     return
                 elseif v.busy then
                     v.busy = false
                     v.field = nil
                     v.targetPos = nil
                     v.isThorn = false
+                    v.wasFighting = false
+                    v.model = nil
                     State.SelectedField = State.SavedField or State.SelectedField
-                    State.ViciousStatus = "Vicious: Szukam..."
+                    State.ViciousStatus = string.format("Vicious: Szukam... (#%d)", v.kills)
                 else
-                    State.ViciousStatus = "Vicious: Szukam..."
+                    State.ViciousStatus = string.format("Vicious: Szukam... (#%d)", v.kills)
                 end
             elseif not State.AutoVicious then
-                if State._vicious.busy then
+                if State._vicious.busy or State._vicious.lootUntil > 0 then
                     State._vicious.busy = false
                     State._vicious.field = nil
                     State._vicious.targetPos = nil
                     State._vicious.isThorn = false
+                    State._vicious.wasFighting = false
+                    State._vicious.lootUntil = 0
+                    State._vicious.model = nil
                 end
                 State.ViciousStatus = "Vicious: OFF"
             end
