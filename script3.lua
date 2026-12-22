@@ -654,7 +654,7 @@ local function glideToPos(targetPos, speedStuds, stopIfFn)
         return true
     end
 
-    local spd = math.clamp(tonumber(speedStuds) or 150, 75, 160)
+    local spd = math.clamp(tonumber(speedStuds) or 140, 75, 145)
     local horizStart = Vector2.new(dest.X - startPos.X, dest.Z - startPos.Z).Magnitude
     local cruiseY = math.max(dest.Y + 18, math.min(startPos.Y, dest.Y + 55))
     local prevT = os.clock()
@@ -700,8 +700,8 @@ local function glideToPos(targetPos, speedStuds, stopIfFn)
 
         local diff = nextTarget - cur
         local rem = diff.Magnitude
-        local step = math.min(spd * dt, 5.2)
-        if phase == 3 and (dest - cur).Magnitude <= 5.2 then
+        local step = math.min(spd * dt, 4.6)
+        if phase == 3 and (dest - cur).Magnitude <= 4.6 then
             root.CFrame = CFrame.new(dest)
             zeroVel(root)
             setCharNoclip(false)
@@ -1363,8 +1363,9 @@ local CachedStats = nil
 local LastStatsFetchAt = 0
 local function fetchPlayerStatsSafe(force)
     local now = os.clock()
+    if not (RetrieveStatsRF and RetrieveStatsRF:IsA("RemoteFunction")) then return CachedStats end
     if not force and CachedStats then
-        if (now - LastStatsFetchAt) >= 3.0 and not State._perf.statsInFlight and RetrieveStatsRF and RetrieveStatsRF:IsA("RemoteFunction") then
+        if (now - LastStatsFetchAt) >= 5.0 and not State._perf.statsInFlight then
             State._perf.statsInFlight = true
             LastStatsFetchAt = now
             task.spawn(function()
@@ -1378,8 +1379,14 @@ local function fetchPlayerStatsSafe(force)
         end
         return CachedStats
     end
-    if not (RetrieveStatsRF and RetrieveStatsRF:IsA("RemoteFunction")) then return CachedStats end
+    -- Prevent overlapping/burst InvokeServer calls that can trigger server throttling or kicks
+    if State._perf.statsInFlight or (CachedStats and (now - LastStatsFetchAt) < 1.2) then
+        return CachedStats
+    end
+    State._perf.statsInFlight = true
+    LastStatsFetchAt = now
     local ok, res = pcall(function() return RetrieveStatsRF:InvokeServer() end)
+    State._perf.statsInFlight = false
     if ok and type(res) == "table" then
         CachedStats = res
         LastStatsFetchAt = os.clock()
@@ -2305,7 +2312,7 @@ local function huntMobEntry(mobName, entry, remainingKillsNeeded)
         local ang = now * 3.4
         local tx = math.clamp(mp.X + math.cos(ang) * radius, fPos.X - fSize.X * 0.45, fPos.X + fSize.X * 0.45)
         local tz = math.clamp(mp.Z + math.sin(ang) * radius, fPos.Z - fSize.Z * 0.45, fPos.Z + fSize.Z * 0.45)
-        local ty = math.max(standY + 5.6, mp.Y + 4.4)
+        local ty = math.max(standY + 1.8, mp.Y + 1.8)
 
         -- Also repel away from any secondary mob (e.g. 2nd Scorpion on Rose Field)
         for i = 2, #aliveList do
@@ -4446,7 +4453,7 @@ State._booster.run = function()
                 State.BoosterStatus = "⚡ Lecę: " .. toyName
                 State.Status = "⚡ Lecę użyć " .. toyName .. "..."
 
-                local okMove = glideToPos(padPos, 175, function()
+                local okMove = glideToPos(padPos, 138, function()
                     return (not Active) or (not State.AutoBooster) or State.ForceConvert or BusyWithPlanter
                 end)
                 if not okMove then
@@ -4498,7 +4505,7 @@ State._booster.run = function()
                         anyUsed = true
                         State.BoosterStatus = string.format("✅ %s (#%d)", toyName:gsub(" Field Booster", ""):gsub(" Dispenser", ""), b.used)
                         State.Status = "⚡ Użyto " .. toyName .. "!"
-                        task.wait(0.25)
+                        task.wait(0.85)
                     else
                         -- Locked (e.g. missing 25🐝 or Red/Blue HQ bees) -> back off 3 min so it won't loop
                         b.retryAt[toyName] = os.clock() + 180.0
@@ -4614,7 +4621,7 @@ State._specSprout.run = function()
         State.SpecSproutStatus = "🌟 Lecę na Summoner..."
         State.Status = "🌟 Lecę odpalić Special Sprout Summoner..."
 
-        local okMove = glideToPos(padPos, 175, function()
+        local okMove = glideToPos(padPos, 138, function()
             return (not Active) or (not State.AutoSpecSprout) or State.ForceConvert or BusyWithPlanter
         end)
         if not okMove then return end
