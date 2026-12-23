@@ -140,6 +140,7 @@ local State = {
     AutoFireflies     = false,
     AutoVicious       = false,
     AutoBooster       = true,
+    AutoSprinkler     = true,
     SelectedBooster   = "Wszystkie Boostery",
     BoosterDrawerOpen = false,
     AutoBloom         = false,
@@ -214,6 +215,12 @@ State._specSprout = {
     lastScanAt = 0,
     retryAt = 0,
     toyName = nil,
+}
+State._sprinkler = {
+    busy = false,
+    lastField = nil,
+    placedAt = 0,
+    count = 0,
 }
 State._tokPrio = {
     ready = false,
@@ -385,6 +392,7 @@ local function saveConfig(activeFlag)
             autoFireflies     = State.AutoFireflies == true,
             autoVicious       = State.AutoVicious == true,
             autoBooster       = State.AutoBooster == true,
+            autoSprinkler     = State.AutoSprinkler == true,
             selectedBooster   = State.SelectedBooster,
             autoBloom         = State.AutoBloom == true,
             bloomsOnField     = State.BloomsOnField == true,
@@ -429,6 +437,7 @@ local function loadConfig()
     if type(dec.autoFireflies) == "boolean" then State.AutoFireflies = dec.autoFireflies end
     if type(dec.autoVicious) == "boolean" then State.AutoVicious = dec.autoVicious end
     if type(dec.autoBooster) == "boolean" then State.AutoBooster = dec.autoBooster end
+    if type(dec.autoSprinkler) == "boolean" then State.AutoSprinkler = dec.autoSprinkler end
     if type(dec.selectedBooster) == "string" then
         for _, opt in ipairs(State._booster.options) do
             if opt.name == dec.selectedBooster then
@@ -1260,6 +1269,7 @@ local function convertAtHive()
 
     State.Converting = false
     State.ForceConvert = false
+    State._sprinkler.lastField = nil
     return true
 end
 
@@ -2596,6 +2606,78 @@ end)
 -- ============================================================================
 -- FARMING / MONSTER HUNTING / QUEST ORCHESTRATOR LOOP
 -- ============================================================================
+-- Auto Sprinkler: place 3 sprinklers evenly in a circle near field edges (1.4s cooldown each)
+State._sprinkler.place3 = function(fieldName, fPos, fSize)
+    local sp = State._sprinkler
+    if sp.busy or not State.AutoSprinkler or not (fPos and fSize) then return end
+    if sp.lastField == fieldName then return end
+    sp.busy = true
+    local rx = math.max(6, fSize.X * 0.40)
+    local rz = math.max(6, fSize.Z * 0.40)
+    local standY = getFieldStandY(fPos, fSize)
+    local okSp = pcall(function()
+        for i = 0, 2 do
+            if not (Active and State.AutoSprinkler and isFarmingActive()) or State.ForceConvert or BusyWithQuestAction or BusyWithPlanter then
+                break
+            end
+            local ang = (i * 2 * math.pi) / 3
+            local pt = Vector3.new(fPos.X + math.cos(ang) * rx, standY, fPos.Z + math.sin(ang) * rz)
+            pt = Vector3.new(
+                math.clamp(pt.X, fPos.X - fSize.X * 0.45, fPos.X + fSize.X * 0.45),
+                standY,
+                math.clamp(pt.Z, fPos.Z - fSize.Z * 0.45, fPos.Z + fSize.Z * 0.45)
+            )
+            State.Status = string.format("🚿 Sprinkler %d/3 -> %s", i + 1, tostring(fieldName))
+            local moveEnd = os.clock() + 2.2
+            local prevT = os.clock()
+            while Active and os.clock() < moveEnd do
+                local rNow, hNow = getCharParts()
+                if not (rNow and hNow and hNow.Health > 0) then break end
+                local d2d = (Vector2.new(rNow.Position.X - pt.X, rNow.Position.Z - pt.Z)).Magnitude
+                if d2d <= 2.5 then break end
+                local now = os.clock()
+                local dt = math.min(now - prevT, 0.033)
+                prevT = now
+                local dVec = Vector3.new(pt.X - rNow.Position.X, 0, pt.Z - rNow.Position.Z)
+                local step = math.min(dVec.Magnitude, math.min(142 * dt, 4.7))
+                State._stepTo(rNow, hNow, Vector3.new(rNow.Position.X + dVec.Unit.X * step, standY, rNow.Position.Z + dVec.Unit.Z * step), pt, 4.8)
+                RunService.Heartbeat:Wait()
+            end
+            local rNow, hNow = getCharParts()
+            if rNow and hNow and hNow.Health > 0 then
+                State._setWalkAnim(hNow, false)
+                State._setPlatformStand(hNow, false)
+                zeroVel(rNow)
+                task.wait(0.12)
+                if PlayerActivesEv then
+                    pcall(function()
+                        PlayerActivesEv:FireServer({ ["Name"] = "Sprinkler Builder" })
+                    end)
+                end
+                if VirtualInputMgr then
+                    pcall(function()
+                        VirtualInputMgr:SendKeyEvent(true, Enum.KeyCode.One, false, game)
+                        task.delay(0.06, function()
+                            if VirtualInputMgr then
+                                pcall(function() VirtualInputMgr:SendKeyEvent(false, Enum.KeyCode.One, false, game) end)
+                            end
+                        end)
+                    end)
+                end
+                sp.count = sp.count + 1
+            end
+            if i < 2 then
+                task.wait(1.45)
+            end
+        end
+    end)
+    if okSp then
+        sp.lastField = fieldName
+        sp.placedAt = os.clock()
+    end
+    sp.busy = false
+end
+
 local function farmOneCycleOnField(fieldName, statusPrefix)
     State.SelectedField = fieldName
     local fPos, fSize = getFieldBounds(fieldName)
@@ -2622,6 +2704,9 @@ local function farmOneCycleOnField(fieldName, statusPrefix)
     end
 
     setCollectorActive(true, hum)
+    if State.AutoSprinkler and not State._sprinkler.busy and State._sprinkler.lastField ~= fieldName and not BusyWithQuestAction and not BusyWithPlanter then
+        State._sprinkler.place3(fieldName, fPos, fSize)
+    end
     local pol, cap = getCoreStats()
     local zones = getActiveDangerZones()
     if isPosNearDanger(root.Position, zones) then
@@ -3496,6 +3581,7 @@ local function runPlantersCycle()
     end
     State.SelectedField = prevField
     BusyWithPlanter = false
+    State._sprinkler.lastField = nil
     setCharNoclip(false)
 end
 
@@ -3777,6 +3863,9 @@ PuffState.farmTarget = function()
 
     -- Directly at the Puffshroom: farm non-stop while orbiting closely around it
     setCollectorActive(true, hum)
+    if State.AutoSprinkler and not State._sprinkler.busy and State._sprinkler.lastField ~= fieldName and not BusyWithQuestAction and not BusyWithPlanter then
+        State._sprinkler.place3(fieldName, fPos, fSize)
+    end
     local pol, cap = getCoreStats()
     State.Status = string.format("🍄 Biję Puffshrooma: %s (%s/%s)", tostring(fieldName), formatNum(pol), formatNum(cap))
 
@@ -3997,6 +4086,9 @@ State._bloom.farmTarget = function()
     end
 
     setCollectorActive(true, hum)
+    if State.AutoSprinkler and not State._sprinkler.busy and State._sprinkler.lastField ~= fieldName and not BusyWithQuestAction and not BusyWithPlanter then
+        State._sprinkler.place3(fieldName, fPos, fSize)
+    end
     local pol, cap = getCoreStats()
     State.Status = string.format("🌸 Niszczę Blooma (%s): %s (%s/%s)", tagColor, tostring(fieldName), formatNum(pol), formatNum(cap))
 
@@ -4372,9 +4464,11 @@ State._booster.getSelectedNames = function()
             list = { "Field Booster", "Red Field Booster", "Blue Field Booster" }
         end
     end
-    -- 2-in-1: always include Blueberry & Strawberry Dispensers
+    -- 2-in-1: always include Blueberry, Strawberry, Glue & Royal Jelly Dispensers
     table.insert(list, "Blueberry Dispenser")
     table.insert(list, "Strawberry Dispenser")
+    table.insert(list, "Glue Dispenser")
+    table.insert(list, "Royal Jelly Dispenser")
     return list
 end
 
@@ -4545,6 +4639,7 @@ State._booster.run = function()
     State.SelectedField = prevField
     BusyWithQuestAction = false
     b.busy = false
+    State._sprinkler.lastField = nil
 
     local stEnd = fetchPlayerStatsSafe(false)
     local rLeft, cLeft = b.getReadyAndMinCd(stEnd)
@@ -6590,8 +6685,10 @@ do
     WealthClockBtn = makeBtn(quickCard, "⏰ WEALTH: OFF",   UDim2.new(0.5, 4, 0, 86),UDim2.new(0.5, -4, 0, 28), Theme.BtnBase)
     ConvBtn.TextSize = 9; TokBtn.TextSize = 9; AttachBtn.TextSize = 9; ClaimHiveBtn.TextSize = 9; AllTokensBtn.TextSize = 9; WealthClockBtn.TextSize = 9
 
-    State._ui.speedBtn = makeBtn(quickCard, "💨 SPEED (HASTE x10): OFF", UDim2.new(0, 0, 0, 118), UDim2.new(1, 0, 0, 28), Theme.BtnBase)
-    State._ui.speedBtn.TextSize = 9
+    State._ui.speedBtn = makeBtn(quickCard, "💨 SPEED x10: OFF", UDim2.new(0, 0, 0, 118), UDim2.new(0.5, -4, 0, 28), Theme.BtnBase)
+    State._ui.speedBtn.TextSize = 8
+    State._ui.sprinklerBtn = makeBtn(quickCard, "🚿 SPRINKLER: ON", UDim2.new(0.5, 4, 0, 118), UDim2.new(0.5, -4, 0, 28), Theme.StatusMintDark)
+    State._ui.sprinklerBtn.TextSize = 8
 
     NowConvBtn = makeBtn(quickCard, "🏠 KONWERTUJ TERAZ W ULU", UDim2.new(0, 0, 0, 150), UDim2.new(1, 0, 0, 30), Theme.AccentViolet)
     NowConvBtn.TextSize = 10
@@ -7197,7 +7294,10 @@ local function refreshUI()
     syncPill(AllTokensBtn,   State.AllTokens,       "🧲 ALL TOK: ON",     "🧲 ALL TOK: OFF")
     syncPill(WealthClockBtn, State.AutoWealthClock, "⏰ WEALTH: ON",      "⏰ WEALTH: OFF")
     if State._ui.speedBtn then
-        syncPill(State._ui.speedBtn, State.SpeedHaste, "💨 SPEED (HASTE x10): ON", "💨 SPEED (HASTE x10): OFF", Theme.StatusMintDark, Theme.StatusMint)
+        syncPill(State._ui.speedBtn, State.SpeedHaste, "💨 SPEED x10: ON", "💨 SPEED x10: OFF", Theme.StatusMintDark, Theme.StatusMint)
+    end
+    if State._ui.sprinklerBtn then
+        syncPill(State._ui.sprinklerBtn, State.AutoSprinkler, "🚿 SPRINKLER: ON", "🚿 SPRINKLER: OFF", Theme.StatusMintDark, Theme.StatusMint)
     end
     syncPill(QuestBtn,       State.AutoQuest,       "📜 AUTO QUEST (" .. State.SelectedQuestBear .. "): ON", "📜 AUTO QUEST: OFF")
     syncPill(PlantersBtn,    State.AutoPlanters,    "🪴 PLANTERS: ON",    "🪴 PLANTERS: OFF", Theme.StatusMintDark, Theme.StatusMint)
@@ -7249,6 +7349,8 @@ local function shutdownAll()
     State.AutoBloom = false
     State.BloomsOnField = false
     State.SpeedHaste = false
+    State.AutoSprinkler = false
+    if State._sprinkler then State._sprinkler.lastField = nil; State._sprinkler.busy = false end
     if State._speed and State._speed.restore then pcall(State._speed.restore) end
     State.ForceConvert = false
     BusyWithPlanter = false
@@ -7432,6 +7534,17 @@ if State._ui.speedBtn then
             else
                 pcall(State._speed.restore)
             end
+        end
+        saveConfig(true)
+        refreshUI()
+    end)
+end
+
+if State._ui.sprinklerBtn then
+    State._ui.sprinklerBtn.MouseButton1Click:Connect(function()
+        State.AutoSprinkler = not State.AutoSprinkler
+        if State._sprinkler then
+            State._sprinkler.lastField = nil
         end
         saveConfig(true)
         refreshUI()
