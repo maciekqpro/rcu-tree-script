@@ -5063,8 +5063,17 @@ task.spawn(function()
                 return
             end
 
-            -- Priority 2: Auto Planters (runs sequentially; interrupts long actions after max 60s wait; 10s scan throttle for mobile)
-            if State.AutoPlanters and not BusyWithPlanter and not BusyWithQuestAction and (PlanterInterruptAt > 0 or (os.clock() - lastPlanterScan) >= 10.0) then
+            -- Priority 2: Auto Planters (runs sequentially; yields immediately to Rogue Vicious Bee; 10s scan throttle for mobile)
+            local viciousActiveNow = State.AutoVicious and (State._vicious.busy or State._vicious.lootUntil > 0)
+            if State.AutoVicious and not BusyWithPlanter and not BusyWithQuestAction and not viciousActiveNow then
+                if State._vicious.find then
+                    local vfCheck = State._vicious.find(getUnlockedBeeCount(fetchPlayerStatsSafe()))
+                    if vfCheck then
+                        viciousActiveNow = true
+                    end
+                end
+            end
+            if State.AutoPlanters and not viciousActiveNow and not BusyWithPlanter and not BusyWithQuestAction and (PlanterInterruptAt > 0 or (os.clock() - lastPlanterScan) >= 10.0) then
                 lastPlanterScan = os.clock()
                 local needP = hasPendingPlanterWork(false)
                 if needP then
@@ -5245,12 +5254,51 @@ task.spawn(function()
                     if v.isThorn then
                         local standPos = v.targetPos or Vector3.new(fPos.X, standY, fPos.Z)
                         local dist = (Vector2.new(root.Position.X - standPos.X, root.Position.Z - standPos.Z)).Magnitude
-                        State.ViciousStatus = "⚔️ Thorn: " .. tostring(v.field)
-                        if dist > 6 then
+                        State.ViciousStatus = "⚔️ Budzę kolca: " .. tostring(v.field)
+                        if dist > 12 then
                             glideToPos(standPos, 145, function() return not State.AutoVicious or BusyWithPlanter or BusyWithQuestAction end)
                         else
-                            State._stepTo(root, hum, Vector3.new(standPos.X, standY, standPos.Z), standPos, 4.5)
-                            task.wait(0.25)
+                            -- Walk over and circle around the WaitingThorn so Rogue Vicious Bee detects movement and spawns!
+                            local wakeEnd = os.clock() + 1.8
+                            local prevT = os.clock()
+                            local angleBase = os.clock() * 3.8
+                            while Active and State.AutoVicious and not BusyWithPlanter and not BusyWithQuestAction and os.clock() < wakeEnd do
+                                if v.model and not v.model.Parent then break end
+                                local monstersCheck = workspace:FindFirstChild("Monsters")
+                                local spawnedNow = false
+                                if monstersCheck then
+                                    for _, mc in ipairs(monstersCheck:GetChildren()) do
+                                        if mc:IsA("Model") then
+                                            local mtc = mc:FindFirstChild("MonsterType")
+                                            local lowc = (mtc and tostring(mtc.Value) or mc.Name):lower()
+                                            if lowc:find("vicious", 1, true) then
+                                                spawnedNow = true
+                                                break
+                                            end
+                                        end
+                                    end
+                                end
+                                if spawnedNow then break end
+                                root, hum = getCharParts()
+                                if not (root and hum and hum.Health > 0) then break end
+                                local now = os.clock()
+                                local dt = math.min(now - prevT, 0.033)
+                                prevT = now
+                                local tPhase = (now * 4.2) + angleBase
+                                -- Cross over the thorn center every half-turn so trigger always fires
+                                local rad = (math.sin(tPhase * 0.5) >= 0) and 11.0 or 2.0
+                                local tx = math.clamp(standPos.X + math.cos(tPhase) * rad, fPos.X - fSize.X * 0.44, fPos.X + fSize.X * 0.44)
+                                local tz = math.clamp(standPos.Z + math.sin(tPhase) * rad, fPos.Z - fSize.Z * 0.44, fPos.Z + fSize.Z * 0.44)
+                                local targetPt = Vector3.new(tx, standY, tz)
+                                local dVec = Vector3.new(tx - root.Position.X, 0, tz - root.Position.Z)
+                                local step = math.min(dVec.Magnitude, math.min(90 * dt, 3.8))
+                                local nextPt = (dVec.Magnitude > 0.25)
+                                    and Vector3.new(root.Position.X + dVec.Unit.X * step, standY, root.Position.Z + dVec.Unit.Z * step)
+                                    or targetPt
+                                State._stepTo(root, hum, nextPt, targetPt, 4.2)
+                                RunService.Heartbeat:Wait()
+                            end
+                            State._setWalkAnim(hum, false)
                         end
                         return
                     end
@@ -5351,6 +5399,16 @@ task.spawn(function()
                 local unlockedV = getUnlockedBeeCount(statsV)
                 local vField, vPos, vThorn, vModel = v.find(unlockedV)
                 if vField then
+                    -- Strict priority: interrupt other field activities immediately when Vicious Bee is found
+                    if not v.busy then
+                        State._meteor.busy = false
+                        State._firefly.busy = false
+                        PuffState.busy = false
+                        State._bloom.busy = false
+                        BusyWithSprout = false
+                        SproutState.lootUntil = 0
+                        State._sprinkler.lastField = nil
+                    end
                     v.busy = true
                     v.field = vField
                     v.targetPos = vPos
