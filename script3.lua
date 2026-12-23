@@ -642,13 +642,20 @@ State._setPlatformStand = function(hum, on)
 end
 
 State._stepTo = function(root, hum, targetPos, lookPos, maxStepStuds)
-    if not (root and root.Parent) then return end
+    if not (root and root.Parent and targetPos) then return end
+    if targetPos.X ~= targetPos.X or targetPos.Y ~= targetPos.Y or targetPos.Z ~= targetPos.Z then return end
     local cur = root.Position
+    if cur.X ~= cur.X or cur.Y ~= cur.Y or cur.Z ~= cur.Z then return end
     local diff = targetPos - cur
     local capStep = maxStepStuds or 5.0
     local nextPos = (diff.Magnitude > capStep and diff.Magnitude > 0.001)
         and (cur + diff.Unit * capStep)
         or targetPos
+    -- Hard anti-sky guard: never step into orbit on mobile physics glitches
+    local maxSafeY = math.min(math.max(targetPos.Y + 42, 240), 300)
+    if nextPos.Y > maxSafeY then
+        nextPos = Vector3.new(nextPos.X, math.min(targetPos.Y + 12, maxSafeY), nextPos.Z)
+    end
 
     local movedDist = (nextPos - cur).Magnitude
     local lookVec = Vector3.new((lookPos or nextPos).X - cur.X, 0, (lookPos or nextPos).Z - cur.Z)
@@ -664,12 +671,13 @@ State._stepTo = function(root, hum, targetPos, lookPos, maxStepStuds)
     end
 end
 
--- Smooth anti-stuck glide between Hive and Field (or inside map)
+-- Smooth anti-stuck glide between Hive and Field (strictly anti-sky on mobile & PC)
 local function glideToPos(targetPos, speedStuds, stopIfFn)
     local root, hum = getCharParts()
-    if not (root and hum and hum.Health > 0) then return false end
+    if not (root and hum and hum.Health > 0 and targetPos) then return false end
+    if targetPos.X ~= targetPos.X or targetPos.Y ~= targetPos.Y or targetPos.Z ~= targetPos.Z then return false end
 
-    local dest = Vector3.new(targetPos.X, targetPos.Y + 3.2, targetPos.Z)
+    local dest = Vector3.new(targetPos.X, math.clamp(targetPos.Y + 3.2, -20, 260), targetPos.Z)
     local startPos = root.Position
     local totalDist = (dest - startPos).Magnitude
     if totalDist <= 5 then
@@ -681,65 +689,49 @@ local function glideToPos(targetPos, speedStuds, stopIfFn)
 
     local spd = math.clamp(tonumber(speedStuds) or 140, 75, 145)
     local horizStart = Vector2.new(dest.X - startPos.X, dest.Z - startPos.Z).Magnitude
-    local cruiseY = math.max(dest.Y + 18, math.min(startPos.Y, dest.Y + 55))
+    local cruiseY = math.clamp(math.max(dest.Y + 14, math.min(startPos.Y, dest.Y + 32)), dest.Y + 8, 250)
     local prevT = os.clock()
-    local maxEnd = prevT + math.clamp(totalDist / spd + 8.0, 4.0, 45.0)
-    -- If horizontally close (<= 70 studs), glide directly toward dest (never climb up above dest!)
-    local phase = (horizStart <= 70) and 3 or ((startPos.Y < cruiseY - 3) and 1 or 2)
+    local maxEnd = prevT + math.clamp(totalDist / spd + 8.0, 4.0, 35.0)
+    -- Direct glide when close (<= 85 studs) — never climb vertically into the sky
+    local directMode = (horizStart <= 85)
+    local arrived = false
 
     while Active and isAnyLoopActive() and os.clock() < maxEnd do
-        if stopIfFn and stopIfFn() then
-            setCharNoclip(false)
-            State._setPlatformStand(hum, false)
-            State._setWalkAnim(hum, false)
-            return false
-        end
+        if stopIfFn and stopIfFn() then break end
         root, hum = getCharParts()
-        if not (root and hum and hum.Health > 0) then
-            setCharNoclip(false)
-            State._setPlatformStand(hum, false)
-            State._setWalkAnim(hum, false)
-            return false
-        end
+        if not (root and hum and hum.Health > 0) then break end
 
         setCharNoclip(true)
-        State._setPlatformStand(hum, true)
         local now = os.clock()
         local dt = math.min(now - prevT, 0.033)
         prevT = now
 
         local cur = root.Position
-        local horiz = Vector2.new(dest.X - cur.X, dest.Z - cur.Z).Magnitude
-        if horiz <= 6 then
-            phase = 3
+        -- If character somehow got flung high up (mobile glitch / slope / mob knockback), snap Y back down
+        if cur.Y > cruiseY + 25 or cur.Y > 280 then
+            cur = Vector3.new(cur.X, cruiseY, cur.Z)
+            root.CFrame = CFrame.new(cur)
+            zeroVel(root)
         end
 
-        local nextTarget = dest
-        if phase == 1 then
-            nextTarget = Vector3.new(cur.X, cruiseY, cur.Z)
-            if cur.Y >= cruiseY - 2.5 then phase = 2 end
-        elseif phase == 2 then
-            local stayY = math.min(math.max(cur.Y, cruiseY), cruiseY)
-            nextTarget = Vector3.new(dest.X, stayY, dest.Z)
-        end
+        local horiz = Vector2.new(dest.X - cur.X, dest.Z - cur.Z).Magnitude
+        local nextTarget = (directMode or horiz <= 22)
+            and dest
+            or Vector3.new(dest.X, cruiseY, dest.Z)
 
         local diff = nextTarget - cur
-        local rem = diff.Magnitude
         local step = math.min(spd * dt, 4.6)
-        if phase == 3 and (dest - cur).Magnitude <= 4.6 then
+        if (dest - cur).Magnitude <= 5.2 then
             root.CFrame = CFrame.new(dest)
             zeroVel(root)
-            setCharNoclip(false)
-            State._setPlatformStand(hum, false)
-            State._setWalkAnim(hum, false)
-            return true
-        elseif rem <= step then
-            if phase == 1 then
-                phase = 2
-            elseif phase == 2 then
-                phase = 3
-            end
+            arrived = true
+            break
+        elseif diff.Magnitude <= step then
             State._stepTo(root, hum, nextTarget, nextTarget, 5.2)
+            if nextTarget == dest then
+                arrived = true
+                break
+            end
         else
             local nxt = cur + diff.Unit * step
             State._stepTo(root, hum, nxt, nextTarget, 5.2)
@@ -751,7 +743,8 @@ local function glideToPos(targetPos, speedStuds, stopIfFn)
     setCharNoclip(false)
     State._setPlatformStand(hum, false)
     State._setWalkAnim(hum, false)
-    return false
+    if root and root.Parent then zeroVel(root) end
+    return arrived
 end
 
 local function ensureClaimedHive()
