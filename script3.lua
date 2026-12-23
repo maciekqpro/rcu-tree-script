@@ -5071,7 +5071,6 @@ task.spawn(function()
                 or State._bloom.busy
                 or State._sprinkler.busy
                 or BusyWithPlanter
-                or BusyWithQuestAction
             if State.ForceConvert or (isFarmingActive() and not importantEventBusy and State.AutoConvert and cap > 0 and pol >= cap * 0.99) then
                 convertAtHive()
                 return
