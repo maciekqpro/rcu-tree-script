@@ -566,7 +566,7 @@ local function setCharNoclip(enable)
         if d:IsA("BasePart") then
             if enable then
                 d.CanCollide = false
-            elseif d.Name == "Torso" or d.Name == "UpperTorso" or d.Name == "LowerTorso" or d.Name == "HumanoidRootPart" then
+            elseif d.Name == "Torso" or d.Name == "UpperTorso" or d.Name == "LowerTorso" then
                 d.CanCollide = true
             end
         end
@@ -651,10 +651,10 @@ State._stepTo = function(root, hum, targetPos, lookPos, maxStepStuds)
     local nextPos = (diff.Magnitude > capStep and diff.Magnitude > 0.001)
         and (cur + diff.Unit * capStep)
         or targetPos
-    -- Hard anti-sky guard: never step into orbit on mobile physics glitches
-    local maxSafeY = math.min(math.max(targetPos.Y + 42, 240), 300)
+    -- Hard anti-sky guard: never step far above the actual target height
+    local maxSafeY = targetPos.Y + 35
     if nextPos.Y > maxSafeY then
-        nextPos = Vector3.new(nextPos.X, math.min(targetPos.Y + 12, maxSafeY), nextPos.Z)
+        nextPos = Vector3.new(nextPos.X, targetPos.Y + 6, nextPos.Z)
     end
 
     local movedDist = (nextPos - cur).Magnitude
@@ -2734,10 +2734,12 @@ local function farmOneCycleOnField(fieldName, statusPrefix)
             local now = os.clock()
             local dt = math.min(now - prevT, 0.033)
             prevT = now
-            local dVec = orbitPt - rNow.Position
+            local dVec = Vector3.new(orbitPt.X - rNow.Position.X, 0, orbitPt.Z - rNow.Position.Z)
             if dVec.Magnitude > 2 then
-                local nxt = rNow.Position + dVec.Unit * math.min(dVec.Magnitude, math.min(95 * dt, 4.2))
+                local step = math.min(dVec.Magnitude, math.min(95 * dt, 4.2))
+                local nxt = Vector3.new(rNow.Position.X + dVec.Unit.X * step, standY, rNow.Position.Z + dVec.Unit.Z * step)
                 nxt = pushPosSafeFromDanger(nxt, fPos, fSize, zones)
+                nxt = Vector3.new(nxt.X, standY, nxt.Z)
                 State._stepTo(rNow, hNow, nxt, orbitPt, 4.5)
             else
                 State._setWalkAnim(hNow, false)
