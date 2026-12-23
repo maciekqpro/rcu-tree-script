@@ -1457,7 +1457,7 @@ State._perf.tick = function(forceStats)
     if not cs then return end
     local _, _, hon = getCoreStats()
     local now = os.clock()
-    local interval = (p.tab == "perf") and 2.0 or 3.5
+    local interval = (p.tab == "perf") and 2.5 or 15.0
     local stats = CachedStats
     if (not p.ready or forceStats or (now - p.lastStatsAt) >= interval) and not p.fetching then
         p.lastStatsAt = now
@@ -5359,6 +5359,8 @@ task.spawn(function()
                     local prevT = os.clock()
                     local safeGoal = nil
                     local lastScan = 0
+                    local lastZoneAt = 0
+                    local zones = {}
 
                     while Active and State.AutoVicious and not BusyWithPlanter and not BusyWithQuestAction and not State.ForceConvert and os.clock() < loopEnd do
                         if v.model and not v.model.Parent then break end
@@ -5373,7 +5375,10 @@ task.spawn(function()
                         local now = os.clock()
                         local dt = math.min(now - prevT, 0.033)
                         prevT = now
-                        local zones = State._vicious.getDangerZones(livePos, fPos, fSize)
+                        if (now - lastZoneAt) >= 0.08 then
+                            lastZoneAt = now
+                            zones = State._vicious.getDangerZones(livePos, fPos, fSize)
+                        end
                         local curPos = root.Position
                         local clrNow = State._vicious.minClearance(curPos, zones)
 
@@ -6050,6 +6055,14 @@ task.spawn(function()
             State._firefly.busy = false
             State._firefly.field = nil
             State._firefly.lootUntil = 0
+            State._vicious.busy = false
+            State._vicious.field = nil
+            State._vicious.targetPos = nil
+            State._vicious.isThorn = false
+            State._vicious.lootUntil = 0
+            State._vicious.wasFighting = false
+            State._vicious.model = nil
+            State._sprinkler.busy = false
             State._booster.busy = false
             State._specSprout.busy = false
             State._bloom.busy = false
@@ -6060,6 +6073,9 @@ task.spawn(function()
             State._setPlatformStand(select(2, getCharParts()), false)
             State._setWalkAnim(nil, false)
             task.wait(0.5)
+        else
+            -- Hard anti-freeze guard: guarantee EVERY main loop iteration yields (prevents mobile hard-lock on early return!)
+            task.wait(0.03)
         end
     end
 end)
@@ -8154,15 +8170,20 @@ task.spawn(function()
 end)
 
 pcall(refreshUI)
-local lastCfgPing = os.clock()
 task.spawn(function()
+    local lastCfgPing = os.clock()
+    local lastScalePing = os.clock()
     while Active do
         pcall(refreshUI)
-        pcall(updateScale)
-        if (os.clock() - lastCfgPing) >= 15.0 then
-            lastCfgPing = os.clock()
+        local now = os.clock()
+        if (now - lastScalePing) >= 1.5 then
+            lastScalePing = now
+            pcall(updateScale)
+        end
+        if (now - lastCfgPing) >= 15.0 then
+            lastCfgPing = now
             saveConfig(true)
         end
-        task.wait(0.2)
+        task.wait(0.4)
     end
 end)
