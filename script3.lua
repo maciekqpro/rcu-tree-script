@@ -488,11 +488,11 @@ local PlanterInterruptAt = 0
 local setCollectorActive = function() end
 
 local function isFarmingActive()
-    return State.AutoFarm or State.AutoQuest or BusyWithSprout or PuffState.busy or State._meteor.busy or State._firefly.busy or State._bloom.busy
+    return State.AutoFarm or State.AutoQuest or BusyWithSprout or PuffState.busy or State._meteor.busy or State._firefly.busy or State._vicious.busy or State._bloom.busy
 end
 
 local function isAnyLoopActive()
-    return State.AutoFarm or State.ForceConvert or State.AutoQuest or State.AutoWealthClock or State.AutoPlanters or State.AutoSprout or State.AutoSpecSprout or State.AutoPuffshroom or State.AutoMeteor or State.AutoFireflies or State.AutoBooster or State.AutoBloom or State.BloomsOnField or BusyWithPlanter or BusyWithSprout or PuffState.busy or State._meteor.busy or State._firefly.busy or State._booster.busy or State._specSprout.busy or State._bloom.busy or ClaimingHiveNow
+    return State.AutoFarm or State.ForceConvert or State.AutoQuest or State.AutoWealthClock or State.AutoPlanters or State.AutoSprout or State.AutoSpecSprout or State.AutoPuffshroom or State.AutoMeteor or State.AutoFireflies or State.AutoVicious or State.AutoBooster or State.AutoBloom or State.BloomsOnField or BusyWithPlanter or BusyWithSprout or PuffState.busy or State._meteor.busy or State._firefly.busy or State._vicious.busy or State._booster.busy or State._specSprout.busy or State._bloom.busy or ClaimingHiveNow
 end
 
 -- ============================================================================
@@ -3863,9 +3863,6 @@ PuffState.farmTarget = function()
 
     -- Directly at the Puffshroom: farm non-stop while orbiting closely around it
     setCollectorActive(true, hum)
-    if State.AutoSprinkler and not State._sprinkler.busy and State._sprinkler.lastField ~= fieldName and not BusyWithQuestAction and not BusyWithPlanter then
-        State._sprinkler.place3(fieldName, fPos, fSize)
-    end
     local pol, cap = getCoreStats()
     State.Status = string.format("🍄 Biję Puffshrooma: %s (%s/%s)", tostring(fieldName), formatNum(pol), formatNum(cap))
 
@@ -4086,9 +4083,6 @@ State._bloom.farmTarget = function()
     end
 
     setCollectorActive(true, hum)
-    if State.AutoSprinkler and not State._sprinkler.busy and State._sprinkler.lastField ~= fieldName and not BusyWithQuestAction and not BusyWithPlanter then
-        State._sprinkler.place3(fieldName, fPos, fSize)
-    end
     local pol, cap = getCoreStats()
     State.Status = string.format("🌸 Niszczę Blooma (%s): %s (%s/%s)", tagColor, tostring(fieldName), formatNum(pol), formatNum(cap))
 
@@ -7367,6 +7361,11 @@ local function shutdownAll()
     State._vicious.field = nil
     State._vicious.targetPos = nil
     State._vicious.isThorn = false
+    State._vicious.lootUntil = 0
+    State._vicious.wasFighting = false
+    State._vicious.model = nil
+    State._sprinkler.lastField = nil
+    State._sprinkler.busy = false
     State._booster.busy = false
     State._specSprout.busy = false
     State._bloom.busy = false
@@ -7863,6 +7862,11 @@ State._watchdog.recover = function()
     State._vicious.field = nil
     State._vicious.targetPos = nil
     State._vicious.isThorn = false
+    State._vicious.lootUntil = 0
+    State._vicious.wasFighting = false
+    State._vicious.model = nil
+    State._sprinkler.lastField = nil
+    State._sprinkler.busy = false
     State._booster.busy = false
     table.clear(State._booster.retryAt)
     State._specSprout.busy = false
@@ -7915,6 +7919,7 @@ State._watchdog.recover = function()
     State.PuffStatus = "Puffshroom: OFF"
     State.MeteorStatus = "Meteor: OFF"
     State.FireflyStatus = "Fireflies: OFF"
+    State.ViciousStatus = "Vicious: OFF"
     State.BoosterStatus = "Booster: Skanuję..."
     State.BloomStatus = "Bloom: OFF"
     State.BloomsOnFieldStatus = "Blooms Field: OFF"
