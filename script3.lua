@@ -2606,9 +2606,9 @@ State._sprinkler.place3 = function(fieldName, fPos, fSize)
     if sp.busy or sp.placedOnce or not State.AutoSprinkler or not (fPos and fSize) then return end
     if fieldName ~= "Pine Tree Forest" then return end
     sp.busy = true
-    sp.placedOnce = true
     sp.lastField = fieldName
     sp.placedAt = os.clock()
+    local placedNow = 0
     local rx = math.max(6, fSize.X * 0.40)
     local rz = math.max(6, fSize.Z * 0.40)
     local standY = getFieldStandY(fPos, fSize)
@@ -2661,12 +2661,16 @@ State._sprinkler.place3 = function(fieldName, fPos, fSize)
                     end)
                 end
                 sp.count = sp.count + 1
+                placedNow = placedNow + 1
             end
             if i < 2 then
                 task.wait(1.6)
             end
         end
     end)
+    if placedNow >= 3 then
+        sp.placedOnce = true
+    end
     sp.placedAt = os.clock()
     sp.busy = false
 end
@@ -5057,8 +5061,18 @@ task.spawn(function()
             end
 
             local pol, cap = getCoreStats()
-            -- Priority 1: Convert at hive when backpack full (or forced)
-            if State.ForceConvert or ((isFarmingActive() or BusyWithSprout or PuffState.busy or State._meteor.busy or State._bloom.busy) and State.AutoConvert and cap > 0 and pol >= cap * 0.99) then
+            -- Priority 1: Convert at hive (manual ForceConvert always runs; AutoConvert waits until active events finish!)
+            local importantEventBusy = BusyWithSprout
+                or PuffState.busy
+                or State._meteor.busy
+                or State._firefly.busy
+                or State._vicious.busy
+                or (State._vicious.lootUntil > 0)
+                or State._bloom.busy
+                or State._sprinkler.busy
+                or BusyWithPlanter
+                or BusyWithQuestAction
+            if State.ForceConvert or (isFarmingActive() and not importantEventBusy and State.AutoConvert and cap > 0 and pol >= cap * 0.99) then
                 convertAtHive()
                 return
             end
@@ -5145,7 +5159,7 @@ task.spawn(function()
                 State._vicious.getDangerZones = function(vPos, fPos, fSize)
                     local zones = getActiveDangerZones()
                     if vPos then
-                        table.insert(zones, { pos = vPos, r = 22.0 })
+                        table.insert(zones, { pos = vPos, r = 15.5 })
                     end
                     local function addHazardPart(p)
                         if not (p and p:IsA("BasePart")) then return end
@@ -5204,28 +5218,38 @@ task.spawn(function()
                 State._vicious.minClearance = function(pos, zones)
                     local minC = 9999
                     for _, z in ipairs(zones) do
-                        local dx = pos.X - z.pos.X
-                        local dz = pos.Z - z.pos.Z
-                        local c = math.sqrt(dx * dx + dz * dz) - z.r
-                        if c < minC then minC = c end
+                        if math.abs(pos.Y - z.pos.Y) <= 28 then
+                            local dx = pos.X - z.pos.X
+                            local dz = pos.Z - z.pos.Z
+                            local c = math.sqrt(dx * dx + dz * dz) - z.r
+                            if c < minC then minC = c end
+                        end
                     end
                     return minC
                 end
 
-                State._vicious.findSafeSpot = function(fPos, fSize, standY, myPos, zones)
+                State._vicious.findSafeSpot = function(fPos, fSize, standY, myPos, zones, vPos)
                     local halfX = fSize.X * 0.44
                     local halfZ = fSize.Z * 0.44
                     local bestPos = nil
                     local bestScore = -999999
-                    local stepX = math.max(6, halfX * 2 / 7)
-                    local stepZ = math.max(6, halfZ * 2 / 7)
+                    local stepX = math.max(5, halfX * 2 / 8)
+                    local stepZ = math.max(5, halfZ * 2 / 8)
+                    local idealDist = 20.0
                     for x = fPos.X - halfX, fPos.X + halfX, stepX do
                         for z = fPos.Z - halfZ, fPos.Z + halfZ, stepZ do
                             local cand = Vector3.new(x, standY, z)
                             local clr = State._vicious.minClearance(cand, zones)
-                            local dist = math.sqrt((x - myPos.X) ^ 2 + (z - myPos.Z) ^ 2)
-                            -- Strongly prefer strictly outside all danger zones; tie-break by max clearance & low travel
-                            local score = (clr >= 0) and (1000 + math.min(clr, 18) * 12 - dist * 0.65) or (clr * 10 - dist * 0.1)
+                            local travel = math.sqrt((x - myPos.X) ^ 2 + (z - myPos.Z) ^ 2)
+                            local vPenalty = 0
+                            if vPos then
+                                local vd = math.sqrt((x - vPos.X) ^ 2 + (z - vPos.Z) ^ 2)
+                                vPenalty = math.abs(vd - idealDist) * 14.0
+                            end
+                            -- Strictly outside all warning disks/spikes + Vicious contact radius, while hugging ~20 studs from Vicious so bees keep attacking!
+                            local score = (clr >= 0.5)
+                                and (1000 - vPenalty - travel * 0.25)
+                                or (clr * 25 - vPenalty * 0.3 - travel * 0.1)
                             if score > bestScore then
                                 bestScore = score
                                 bestPos = cand
@@ -5253,15 +5277,27 @@ task.spawn(function()
 
                     if v.isThorn then
                         local standPos = v.targetPos or Vector3.new(fPos.X, standY, fPos.Z)
+                        if v.model and v.model.Parent then
+                            if v.model:IsA("BasePart") then
+                                standPos = v.model.Position
+                            elseif v.model:IsA("Model") then
+                                local pp = v.model.PrimaryPart or v.model:FindFirstChildWhichIsA("BasePart")
+                                if pp then standPos = pp.Position end
+                            end
+                            v.targetPos = standPos
+                        end
+                        local touchY = math.clamp(standPos.Y + 2.2, standY - 3.0, standY + 1.5)
+                        local exactTarget = Vector3.new(standPos.X, touchY, standPos.Z)
                         local dist = (Vector2.new(root.Position.X - standPos.X, root.Position.Z - standPos.Z)).Magnitude
-                        State.ViciousStatus = "⚔️ Budzę kolca: " .. tostring(v.field)
-                        if dist > 12 then
-                            glideToPos(standPos, 145, function() return not State.AutoVicious or BusyWithPlanter or BusyWithQuestAction end)
+                        State.ViciousStatus = "⚔️ Wchodzę w kolec: " .. tostring(v.field)
+                        if dist > 4.5 then
+                            glideToPos(exactTarget, 145, function() return not State.AutoVicious or BusyWithPlanter or BusyWithQuestAction end)
                         else
-                            -- Walk over and circle around the WaitingThorn so Rogue Vicious Bee detects movement and spawns!
-                            local wakeEnd = os.clock() + 1.8
+                            -- Step directly INTO the protruding WaitingThorn so Rogue Vicious Bee wakes up immediately
+                            local wakeEnd = os.clock() + 1.6
                             local prevT = os.clock()
-                            local angleBase = os.clock() * 3.8
+                            setCharNoclip(false)
+                            State._setPlatformStand(hum, false)
                             while Active and State.AutoVicious and not BusyWithPlanter and not BusyWithQuestAction and os.clock() < wakeEnd do
                                 if v.model and not v.model.Parent then break end
                                 local monstersCheck = workspace:FindFirstChild("Monsters")
@@ -5281,21 +5317,28 @@ task.spawn(function()
                                 if spawnedNow then break end
                                 root, hum = getCharParts()
                                 if not (root and hum and hum.Health > 0) then break end
+                                local liveThorn = v.model
+                                if liveThorn and liveThorn.Parent then
+                                    if liveThorn:IsA("BasePart") then
+                                        standPos = liveThorn.Position
+                                    elseif liveThorn:IsA("Model") then
+                                        local pp = liveThorn.PrimaryPart or liveThorn:FindFirstChildWhichIsA("BasePart")
+                                        if pp then standPos = pp.Position; liveThorn = pp end
+                                    end
+                                    if type(firetouchinterest) == "function" and liveThorn:IsA("BasePart") then
+                                        pcall(firetouchinterest, root, liveThorn, 0)
+                                        pcall(firetouchinterest, root, liveThorn, 1)
+                                    end
+                                end
                                 local now = os.clock()
                                 local dt = math.min(now - prevT, 0.033)
                                 prevT = now
-                                local tPhase = (now * 4.2) + angleBase
-                                -- Cross over the thorn center every half-turn so trigger always fires
-                                local rad = (math.sin(tPhase * 0.5) >= 0) and 11.0 or 2.0
-                                local tx = math.clamp(standPos.X + math.cos(tPhase) * rad, fPos.X - fSize.X * 0.44, fPos.X + fSize.X * 0.44)
-                                local tz = math.clamp(standPos.Z + math.sin(tPhase) * rad, fPos.Z - fSize.Z * 0.44, fPos.Z + fSize.Z * 0.44)
-                                local targetPt = Vector3.new(tx, standY, tz)
-                                local dVec = Vector3.new(tx - root.Position.X, 0, tz - root.Position.Z)
-                                local step = math.min(dVec.Magnitude, math.min(90 * dt, 3.8))
-                                local nextPt = (dVec.Magnitude > 0.25)
-                                    and Vector3.new(root.Position.X + dVec.Unit.X * step, standY, root.Position.Z + dVec.Unit.Z * step)
-                                    or targetPt
-                                State._stepTo(root, hum, nextPt, targetPt, 4.2)
+                                local nudge = math.sin(now * 8.0) * 1.6
+                                local targetPt = Vector3.new(standPos.X + nudge, touchY, standPos.Z + math.cos(now * 8.0) * 1.6)
+                                local dVec = Vector3.new(targetPt.X - root.Position.X, targetPt.Y - root.Position.Y, targetPt.Z - root.Position.Z)
+                                local step = math.min(dVec.Magnitude, math.min(60 * dt, 2.5))
+                                local nextPt = (dVec.Magnitude > 0.15) and (root.Position + dVec.Unit * step) or targetPt
+                                State._stepTo(root, hum, nextPt, standPos, 3.0)
                                 RunService.Heartbeat:Wait()
                             end
                             State._setWalkAnim(hum, false)
@@ -5335,17 +5378,18 @@ task.spawn(function()
                         local curPos = root.Position
                         local clrNow = State._vicious.minClearance(curPos, zones)
 
-                        if clrNow < 1.5 or not safeGoal or (now - lastScan) >= 0.25 or State._vicious.minClearance(safeGoal, zones) < 0 then
+                        if clrNow < 1.5 or not safeGoal or (now - lastScan) >= 0.25 or State._vicious.minClearance(safeGoal, zones) < 0.2 then
                             lastScan = now
                             if clrNow < 1.5 then
-                                safeGoal = State._vicious.findSafeSpot(fPos, fSize, standY, curPos, zones)
+                                safeGoal = State._vicious.findSafeSpot(fPos, fSize, standY, curPos, zones, livePos)
                             else
-                                -- Safe right now: grab nearest strictly-safe token on field, else hold safe spot
+                                -- Safe right now: grab nearest safe token ONLY if close enough to Vicious so bees stay locked on her
                                 local tok, tokPos = findNearestFieldToken(fPos, fSize, curPos, zones)
-                                if tok and tokPos and State._vicious.minClearance(tokPos, zones) >= 0.5 then
+                                local tokNearV = (not livePos) or (tokPos and (Vector2.new(tokPos.X - livePos.X, tokPos.Z - livePos.Z)).Magnitude <= 30.0)
+                                if tok and tokPos and tokNearV and State._vicious.minClearance(tokPos, zones) >= 0.5 then
                                     safeGoal = Vector3.new(tokPos.X, standY, tokPos.Z)
                                 else
-                                    safeGoal = State._vicious.findSafeSpot(fPos, fSize, standY, curPos, zones)
+                                    safeGoal = State._vicious.findSafeSpot(fPos, fSize, standY, curPos, zones, livePos)
                                 end
                             end
                         end
@@ -5361,7 +5405,7 @@ task.spawn(function()
                             )
                             -- Never step into any warning disk / spike / Vicious Bee along the way
                             if State._vicious.minClearance(nextPos, zones) < clrNow and clrNow < 4.0 then
-                                local alt = State._vicious.findSafeSpot(fPos, fSize, standY, curPos, zones)
+                                local alt = State._vicious.findSafeSpot(fPos, fSize, standY, curPos, zones, livePos)
                                 if alt then
                                     safeGoal = alt
                                     local aDiff = Vector3.new(alt.X - curPos.X, standY - curPos.Y, alt.Z - curPos.Z)
@@ -7397,7 +7441,6 @@ local function shutdownAll()
     State.BloomsOnField = false
     State.SpeedHaste = false
     State.AutoSprinkler = false
-    if State._sprinkler then State._sprinkler.lastField = nil; State._sprinkler.lastPlacedField = nil; State._sprinkler.placedAt = 0; State._sprinkler.busy = false end
     if State._speed and State._speed.restore then pcall(State._speed.restore) end
     State.ForceConvert = false
     BusyWithPlanter = false
@@ -7418,6 +7461,7 @@ local function shutdownAll()
     State._vicious.wasFighting = false
     State._vicious.model = nil
     State._sprinkler.lastField = nil
+    State._sprinkler.placedAt = 0
     State._sprinkler.busy = false
     State._booster.busy = false
     State._specSprout.busy = false
