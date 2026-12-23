@@ -2599,16 +2599,20 @@ end)
 -- ============================================================================
 -- FARMING / MONSTER HUNTING / QUEST ORCHESTRATOR LOOP
 -- ============================================================================
--- Auto Sprinkler: place 3 sprinklers evenly in a circle near field edges (1.4s cooldown each)
+-- Auto Sprinkler: place 3 sprinklers evenly in a circle near field edges (once per field visit; 1.6s cooldown each)
 State._sprinkler.place3 = function(fieldName, fPos, fSize)
     local sp = State._sprinkler
     if sp.busy or not State.AutoSprinkler or not (fPos and fSize) then return end
     if sp.lastField == fieldName then return end
+    if sp.lastPlacedField == fieldName and (os.clock() - (sp.placedAt or 0)) < 45.0 then return end
     sp.busy = true
+    sp.lastField = fieldName
+    sp.lastPlacedField = fieldName
+    sp.placedAt = os.clock()
     local rx = math.max(6, fSize.X * 0.40)
     local rz = math.max(6, fSize.Z * 0.40)
     local standY = getFieldStandY(fPos, fSize)
-    local okSp = pcall(function()
+    pcall(function()
         for i = 0, 2 do
             if not (Active and State.AutoSprinkler and isFarmingActive()) or State.ForceConvert or BusyWithQuestAction or BusyWithPlanter then
                 break
@@ -2641,13 +2645,12 @@ State._sprinkler.place3 = function(fieldName, fPos, fSize)
                 State._setWalkAnim(hNow, false)
                 State._setPlatformStand(hNow, false)
                 zeroVel(rNow)
-                task.wait(0.12)
+                task.wait(0.15)
                 if PlayerActivesEv then
                     pcall(function()
                         PlayerActivesEv:FireServer({ ["Name"] = "Sprinkler Builder" })
                     end)
-                end
-                if VirtualInputMgr then
+                elseif VirtualInputMgr then
                     pcall(function()
                         VirtualInputMgr:SendKeyEvent(true, Enum.KeyCode.One, false, game)
                         task.delay(0.06, function()
@@ -2660,14 +2663,11 @@ State._sprinkler.place3 = function(fieldName, fPos, fSize)
                 sp.count = sp.count + 1
             end
             if i < 2 then
-                task.wait(1.45)
+                task.wait(1.6)
             end
         end
     end)
-    if okSp then
-        sp.lastField = fieldName
-        sp.placedAt = os.clock()
-    end
+    sp.placedAt = os.clock()
     sp.busy = false
 end
 
@@ -7397,7 +7397,7 @@ local function shutdownAll()
     State.BloomsOnField = false
     State.SpeedHaste = false
     State.AutoSprinkler = false
-    if State._sprinkler then State._sprinkler.lastField = nil; State._sprinkler.busy = false end
+    if State._sprinkler then State._sprinkler.lastField = nil; State._sprinkler.lastPlacedField = nil; State._sprinkler.placedAt = 0; State._sprinkler.busy = false end
     if State._speed and State._speed.restore then pcall(State._speed.restore) end
     State.ForceConvert = false
     BusyWithPlanter = false
@@ -7597,6 +7597,8 @@ if State._ui.sprinklerBtn then
         State.AutoSprinkler = not State.AutoSprinkler
         if State._sprinkler then
             State._sprinkler.lastField = nil
+            State._sprinkler.lastPlacedField = nil
+            State._sprinkler.placedAt = 0
         end
         saveConfig(true)
         refreshUI()
