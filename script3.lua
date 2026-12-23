@@ -174,7 +174,7 @@ local State = {
     QuestsDone        = 0,
     QuestsTaken       = 0,
 }
-local RecentlyTouchedTokens = {} -- [BasePart] = os.clock()
+local RecentlyTouchedTokens = setmetatable({}, { __mode = "k" }) -- [BasePart] = os.clock() (weak keys prevent 2h RAM leak)
 
 State._bloomColors = {
     { name = "Any",        label = "Any (Wszystkie)", rgb = nil },
@@ -193,8 +193,8 @@ State._bloomColors = {
     { name = "Scarlet",    label = "Scarlet (Szkarł.)",rgb = Color3.fromRGB(175, 20, 40) },
 }
 State._bloom = { busy = false, mode = "global", model = nil, field = nil, pos = nil, sweepPos = nil, sweepUntil = 0 }
-State._meteor = { busy = false, target = nil, targetPos = nil, field = nil, waitStart = 0, lootUntil = 0, lootPos = nil, hits = 0, ignored = {} }
-State._firefly = { busy = false, field = nil, lootUntil = 0, touchedCount = 0, touched = {}, lastTouchAt = 0 }
+State._meteor = { busy = false, target = nil, targetPos = nil, field = nil, waitStart = 0, lootUntil = 0, lootPos = nil, hits = 0, ignored = setmetatable({}, { __mode = "k" }) }
+State._firefly = { busy = false, field = nil, lootUntil = 0, touchedCount = 0, touched = setmetatable({}, { __mode = "k" }), lastTouchAt = 0 }
 State._vicious = { busy = false, field = nil, targetPos = nil, isThorn = false, kills = 0, lastScanAt = 0, lootUntil = 0, wasFighting = false, model = nil }
 State._booster = {
     busy = false,
@@ -325,7 +325,7 @@ State._tokPrio.getTier = function(tok)
 end
 State._bloomUI = {}
 State._ui = { btnMeta = {}, tabs = {}, pages = {} }
-State._planterCache = { owned = {}, foreign = {} }
+State._planterCache = { owned = setmetatable({}, { __mode = "k" }), foreign = setmetatable({}, { __mode = "k" }) }
 State._perf = {
     tab = "farm",
     ready = false,
@@ -1370,7 +1370,7 @@ local BOSS_OR_SPECIAL_MOBS = {
     ["Army Ant"] = true, ["Flying Ant"] = true, ["Cave Monster"] = true, ["Stick Bug"] = true,
 }
 
-local SpawnerCooldowns = {} -- [Instance or key] = os.clock() readyAt
+local SpawnerCooldowns = {} -- [Instance or key] = os.clock() readyAt (fixed small set of ~20 spawners)
 local NpcWaitUntil = {}     -- [bearName] = os.clock() until next check
 local GooStuckUntil = {}    -- [sig] = os.clock()
 local ActiveSubTask = nil   -- { bear, questName, sig, task, cur, goal, remaining, pct, gooCheckAt, gooStartCur }
@@ -3499,12 +3499,12 @@ local function runPlantersCycle()
     setCharNoclip(false)
 end
 
--- Monitor planter readiness during long actions (max 60s wait before interrupting)
+-- Monitor planter readiness during long actions (max 60s wait before interrupting; 8s poll to save mobile CPU/RAM)
 task.spawn(function()
     while Active do
         if State.AutoPlanters and not BusyWithPlanter then
-            local pending = hasPendingPlanterWork(false)
-            if pending then
+            local okP, pending = pcall(hasPendingPlanterWork, false)
+            if okP and pending then
                 if PlanterInterruptAt == 0 then
                     PlanterInterruptAt = os.clock() + 60.0
                 end
@@ -3514,7 +3514,7 @@ task.spawn(function()
         else
             PlanterInterruptAt = 0
         end
-        task.wait(2.5)
+        task.wait(8.0)
     end
 end)
 
@@ -4979,8 +4979,8 @@ task.spawn(function()
                 return
             end
 
-            -- Priority 2: Auto Planters (runs sequentially; interrupts long actions after max 60s wait)
-            if State.AutoPlanters and not BusyWithPlanter and not BusyWithQuestAction and (PlanterInterruptAt > 0 or (os.clock() - lastPlanterScan) >= 4.0) then
+            -- Priority 2: Auto Planters (runs sequentially; interrupts long actions after max 60s wait; 10s scan throttle for mobile)
+            if State.AutoPlanters and not BusyWithPlanter and not BusyWithQuestAction and (PlanterInterruptAt > 0 or (os.clock() - lastPlanterScan) >= 10.0) then
                 lastPlanterScan = os.clock()
                 local needP = hasPendingPlanterWork(false)
                 if needP then
@@ -7808,6 +7808,13 @@ State._watchdog.recover = function()
 
     wd.resets = wd.resets + 1
     wd.armed = false
+    table.clear(RecentlyTouchedTokens)
+    if State._meteor and State._meteor.ignored then table.clear(State._meteor.ignored) end
+    if State._firefly and State._firefly.touched then table.clear(State._firefly.touched) end
+    if State._tokPrio and State._tokPrio.tokCache then table.clear(State._tokPrio.tokCache) end
+    if State._planterCache then
+        table.clear(State._planterCache.foreign)
+    end
     State.Status = "🔄 Watchdog #" .. tostring(wd.resets) .. ": wznowiono Pine Tree Forest"
     pcall(saveConfig, true)
     pcall(refreshUI)
