@@ -218,6 +218,7 @@ State._specSprout = {
 }
 State._sprinkler = {
     busy = false,
+    placedOnce = false,
     lastField = nil,
     placedAt = 0,
     count = 0,
@@ -2599,15 +2600,14 @@ end)
 -- ============================================================================
 -- FARMING / MONSTER HUNTING / QUEST ORCHESTRATOR LOOP
 -- ============================================================================
--- Auto Sprinkler: place 3 sprinklers evenly in a circle near field edges (once per field visit; 1.6s cooldown each)
+-- Auto Sprinkler: place 3 sprinklers ONCE per session on Pine Tree Forest only (until rejoin/re-execute)
 State._sprinkler.place3 = function(fieldName, fPos, fSize)
     local sp = State._sprinkler
-    if sp.busy or not State.AutoSprinkler or not (fPos and fSize) then return end
-    if sp.lastField == fieldName then return end
-    if sp.lastPlacedField == fieldName and (os.clock() - (sp.placedAt or 0)) < 45.0 then return end
+    if sp.busy or sp.placedOnce or not State.AutoSprinkler or not (fPos and fSize) then return end
+    if fieldName ~= "Pine Tree Forest" then return end
     sp.busy = true
+    sp.placedOnce = true
     sp.lastField = fieldName
-    sp.lastPlacedField = fieldName
     sp.placedAt = os.clock()
     local rx = math.max(6, fSize.X * 0.40)
     local rz = math.max(6, fSize.Z * 0.40)
@@ -2697,7 +2697,7 @@ local function farmOneCycleOnField(fieldName, statusPrefix)
     end
 
     setCollectorActive(true, hum)
-    if State.AutoSprinkler and not State._sprinkler.busy and State._sprinkler.lastField ~= fieldName and not BusyWithQuestAction and not BusyWithPlanter then
+    if State.AutoSprinkler and not State._sprinkler.busy and not State._sprinkler.placedOnce and fieldName == "Pine Tree Forest" and not BusyWithQuestAction and not BusyWithPlanter then
         State._sprinkler.place3(fieldName, fPos, fSize)
     end
     local pol, cap = getCoreStats()
