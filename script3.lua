@@ -4757,9 +4757,10 @@ State._memory.solveOpenBoard = function(tgtShort)
     local frame = ml and ml:FindFirstChild("MemoryMatchFrame", true)
     if not (ml and ml.Visible and frame) then return 0 end
 
-    -- Wait for badge-chance intro animation so tiles become clickable (InputActive + ObjButton.Visible)
+    -- Wait for TweenPosition (0.5s) + InitBadgeChances (~1.5s) so Grid.InputActive becomes true!
+    State.MemoryStatus = "🧠 Czekam na start..."
     local slots = {}
-    local readyEnd = os.clock() + 4.5
+    local readyEnd = os.clock() + 5.0
     while Active and State.AutoMemoryMatch and ml.Visible and frame.Parent and os.clock() < readyEnd do
         slots = mm.collectGridSlots(frame)
         if #slots >= 4 then
@@ -4767,10 +4768,14 @@ State._memory.solveOpenBoard = function(tgtShort)
         end
         task.wait(0.15)
     end
-    task.wait(0.45)
+    task.wait(2.1)
     if not (ml.Visible and frame.Parent) then return 0 end
     slots = mm.collectGridSlots(frame)
     if #slots < 4 then return 0 end
+
+    -- Temporarily hide our overlay GUI while clicking board tiles so VIM clicks never hit our window
+    local wasGuiEnabled = MainGuiRef and MainGuiRef.Enabled
+    if MainGuiRef then pcall(function() MainGuiRef.Enabled = false end) end
 
     local evFolder = ReplicatedStorage:FindFirstChild("Events")
     local mmEv = evFolder and evFolder:FindFirstChild("MemoryMatchEvent")
@@ -4799,19 +4804,26 @@ State._memory.solveOpenBoard = function(tgtShort)
     local function revealSlot(idx)
         local entry = slots[idx]
         if not (entry and entry.btn and entry.btn.Parent and entry.btn.Visible) then return nil end
+        local alreadyKnown = known[idx]
         local t0 = os.clock()
         lastReveal = nil
         if type(firesignal) == "function" then
-            pcall(firesignal, entry.btn.MouseButton1Down)
-            pcall(firesignal, entry.btn.MouseButton1Click)
-            pcall(firesignal, entry.btn.MouseButton1Up)
             pcall(firesignal, entry.btn.Activated)
-            task.wait(0.16)
+            pcall(firesignal, entry.btn.MouseButton1Click)
+            task.wait(0.14)
+        end
+        if alreadyKnown then
+            -- Already revealed in an earlier turn: MemoryMatch handles it locally without server RevealTile
+            if type(firesignal) ~= "function" then
+                clickButtonVim(entry.btn, true)
+            end
+            task.wait(0.22)
+            return alreadyKnown
         end
         if not (lastReveal and lastReveal.at >= t0 and lastReveal.kind ~= "") then
             clickButtonVim(entry.btn, true)
         end
-        local waitEnd = t0 + 1.5
+        local waitEnd = t0 + 1.6
         while isBoardAlive() and os.clock() < waitEnd do
             if lastReveal and lastReveal.at >= t0 and lastReveal.kind ~= "" then
                 known[idx] = lastReveal.kind
@@ -4871,7 +4883,7 @@ State._memory.solveOpenBoard = function(tgtShort)
                 matched[ka] = true
                 matched[kb] = true
                 pairsFound = pairsFound + 1
-                task.wait(0.95)
+                task.wait(1.15)
             else
                 local a = pickUnknown(nil)
                 if not a then break end
@@ -4889,27 +4901,32 @@ State._memory.solveOpenBoard = function(tgtShort)
                 end
 
                 if twinB then
-                    task.wait(0.22)
+                    task.wait(0.25)
                     revealSlot(twinB)
                     matched[a] = true
                     matched[twinB] = true
                     pairsFound = pairsFound + 1
-                    task.wait(0.95)
+                    task.wait(1.15)
                 else
                     local b = pickUnknown(a)
                     if not b then break end
-                    task.wait(0.22)
+                    task.wait(0.25)
                     local typeB = revealSlot(b)
                     if typeA and typeB and typeA == typeB then
                         matched[a] = true
                         matched[b] = true
                         pairsFound = pairsFound + 1
+                        task.wait(1.15)
+                    else
+                        task.wait(0.85)
                     end
-                    task.wait(1.05)
                 end
             end
         end
     end)
+    if MainGuiRef and wasGuiEnabled ~= nil then
+        pcall(function() MainGuiRef.Enabled = wasGuiEnabled end)
+    end
     if revConn then pcall(function() revConn:Disconnect() end) end
     if not okSolve then warn("[BSS Memory err]") end
     -- Wait briefly for MinigameLayer to close cleanly after final chance
