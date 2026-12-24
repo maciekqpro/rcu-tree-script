@@ -24,6 +24,17 @@ local function cleanupPhysics()
     if hum then pcall(function() hum.PlatformStand = false end) end
 end
 
+-- ✅ NOWA FUNKCJA: wyłącza kolizję wszystkich części postaci (noclip)
+local function applyNoclip()
+    local ch = LP.Character
+    if not ch then return end
+    for _, part in ipairs(ch:GetDescendants()) do
+        if part:IsA("BasePart") and part.CanCollide then
+            pcall(function() part.CanCollide = false end)
+        end
+    end
+end
+
 local function setFly(enable)
     Flying = enable == true
     if not Flying then
@@ -62,6 +73,9 @@ local function setFly(enable)
     FlyAO.MaxTorque = 1e6
     FlyAO.CFrame = root.CFrame
     FlyAO.Parent = root
+
+    -- ✅ Aktywujemy noclip od razu po włączeniu lotu
+    applyNoclip()
 end
 
 local function shutdownAll()
@@ -109,6 +123,10 @@ table.insert(Conns, RunService.RenderStepped:Connect(function()
     end
 
     hum.PlatformStand = true
+
+    -- ✅ Utrzymujemy noclip przez cały czas trwania lotu
+    applyNoclip()
+
     local move = Vector3.zero
     local cf = cam.CFrame
     if UserInputService:IsKeyDown(Enum.KeyCode.W) then move = move + cf.LookVector end
