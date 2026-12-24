@@ -4504,12 +4504,16 @@ end
 
 State._booster.getPadPos = function(toy)
     if not toy then return nil end
-    local plat = toy:FindFirstChild("Platform")
-    local circle = plat and plat:FindFirstChild("Circle")
+    local plat = toy:FindFirstChild("Platform", true)
+    local circle = plat and plat:FindFirstChild("Circle", true)
     if circle and circle:IsA("BasePart") then return circle.Position end
     if plat and plat:IsA("BasePart") then return plat.Position end
+    local pad = toy:FindFirstChild("Pad", true)
+    if pad and pad:IsA("BasePart") then return pad.Position end
     local okP, cf = pcall(function() return toy:GetPivot() end)
-    if okP and cf then return cf.Position end
+    if okP and cf and cf.Position.Magnitude > 5 then return cf.Position end
+    local bp = toy:FindFirstChildWhichIsA("BasePart", true)
+    if bp then return bp.Position end
     return nil
 end
 
@@ -4956,7 +4960,11 @@ State._memory.run = function()
                 local okMove = glideToPos(padPos, 140, function()
                     return (not Active) or (not State.AutoMemoryMatch) or State.ForceConvert or BusyWithPlanter
                 end)
-                if not okMove then break end
+                if not okMove then
+                    mm.retryAt[tgt.name] = os.clock() + 10.0
+                    State.MemoryStatus = "⏳ Przerwano lot: " .. tgt.short
+                    break
+                end
 
                 local root, hum = getCharParts()
                 if root then
@@ -4968,11 +4976,12 @@ State._memory.run = function()
 
                 local vis, abTxt, ab = getActivateButtonText()
                 local lowAb = tostring(abTxt or ""):lower()
-                if vis and (lowAb:find("wait", 1, true) or lowAb:find("cooldown", 1, true) or lowAb:find("ready in", 1, true) or lowAb:find("night", 1, true) and lowAb:find("only", 1, true)) then
+                if vis and (lowAb:find("wait", 1, true) or lowAb:find("cooldown", 1, true) or lowAb:find("ready in", 1, true) or (lowAb:find("night", 1, true) and lowAb:find("only", 1, true))) then
                     local mmVal, ssVal = lowAb:match("(%d+):(%d+)")
                     local onlyM = lowAb:match("(%d+)%s*m")
                     local cdWait = (mmVal and ssVal) and (tonumber(mmVal) * 60 + tonumber(ssVal) + 3) or (onlyM and (tonumber(onlyM) * 60 + 5)) or 180
                     mm.retryAt[tgt.name] = os.clock() + cdWait
+                    State.MemoryStatus = string.format("CD: %s (#%d)", State._booster.formatCd(cdWait), mm.played)
                 else
                     if VirtualInputMgr then
                         pcall(function()
