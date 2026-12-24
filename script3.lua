@@ -140,6 +140,7 @@ local State = {
     AutoFireflies     = false,
     AutoVicious       = false,
     AutoBooster       = true,
+    AutoMemoryMatch   = true,
     AutoSprinkler     = true,
     SelectedBooster   = "Wszystkie Boostery",
     BoosterDrawerOpen = false,
@@ -168,6 +169,7 @@ local State = {
     MeteorStatus      = "Meteor: OFF",
     FireflyStatus     = "Fireflies: OFF",
     ViciousStatus     = "Vicious: OFF",
+    MemoryStatus      = "Memory: Skanuję...",
     BoosterStatus     = "Booster: Skanuję...",
     BloomStatus       = "Bloom: OFF",
     BloomsOnFieldStatus = "Blooms Field: OFF",
@@ -222,6 +224,16 @@ State._sprinkler = {
     lastField = nil,
     placedAt = 0,
     count = 0,
+}
+State._memory = {
+    busy = false,
+    played = 0,
+    lastScanAt = 0,
+    retryAt = {},
+    targets = {
+        { name = "Extreme Memory Match", short = "Extreme (25M)", cost = 25000000, minBees = 35, nightOnly = false },
+        { name = "Night Memory Match",   short = "Night (5M)",    cost = 5000000,  minBees = 30, nightOnly = true },
+    },
 }
 State._tokPrio = {
     ready = false,
@@ -393,6 +405,7 @@ local function saveConfig(activeFlag)
             autoFireflies     = State.AutoFireflies == true,
             autoVicious       = State.AutoVicious == true,
             autoBooster       = State.AutoBooster == true,
+            autoMemoryMatch   = State.AutoMemoryMatch == true,
             autoSprinkler     = State.AutoSprinkler == true,
             selectedBooster   = State.SelectedBooster,
             autoBloom         = State.AutoBloom == true,
@@ -438,6 +451,7 @@ local function loadConfig()
     if type(dec.autoFireflies) == "boolean" then State.AutoFireflies = dec.autoFireflies end
     if type(dec.autoVicious) == "boolean" then State.AutoVicious = dec.autoVicious end
     if type(dec.autoBooster) == "boolean" then State.AutoBooster = dec.autoBooster end
+    if type(dec.autoMemoryMatch) == "boolean" then State.AutoMemoryMatch = dec.autoMemoryMatch end
     if type(dec.autoSprinkler) == "boolean" then State.AutoSprinkler = dec.autoSprinkler end
     if type(dec.selectedBooster) == "string" then
         for _, opt in ipairs(State._booster.options) do
@@ -493,7 +507,7 @@ local function isFarmingActive()
 end
 
 local function isAnyLoopActive()
-    return State.AutoFarm or State.ForceConvert or State.AutoQuest or State.AutoWealthClock or State.AutoPlanters or State.AutoSprout or State.AutoSpecSprout or State.AutoPuffshroom or State.AutoMeteor or State.AutoFireflies or State.AutoVicious or State.AutoBooster or State.AutoBloom or State.BloomsOnField or BusyWithPlanter or BusyWithSprout or PuffState.busy or State._meteor.busy or State._firefly.busy or State._vicious.busy or State._booster.busy or State._specSprout.busy or State._bloom.busy or ClaimingHiveNow
+    return State.AutoFarm or State.ForceConvert or State.AutoQuest or State.AutoWealthClock or State.AutoPlanters or State.AutoSprout or State.AutoSpecSprout or State.AutoPuffshroom or State.AutoMeteor or State.AutoFireflies or State.AutoVicious or State.AutoBooster or State.AutoMemoryMatch or State.AutoBloom or State.BloomsOnField or BusyWithPlanter or BusyWithSprout or PuffState.busy or State._meteor.busy or State._firefly.busy or State._vicious.busy or State._booster.busy or State._memory.busy or State._specSprout.busy or State._bloom.busy or ClaimingHiveNow
 end
 
 -- ============================================================================
@@ -4643,6 +4657,361 @@ State._booster.run = function()
 end
 
 -- ============================================================================
+-- AUTO MEMORY MATCH (5M NIGHT & 25M EXTREME — FULL MEMORY + STAR JELLY PRIO)
+-- ============================================================================
+State._memory.getPriority = function(tileType)
+    local low = tostring(tileType or ""):lower():gsub("[%s_%-]", "")
+    if low:find("starjelly", 1, true) then return 1 end
+    if low:find("startreat", 1, true) or low:find("nightbell", 1, true) or low:find("supersmoothie", 1, true) then return 2 end
+    if low:find("purplepotion", 1, true) or low:find("magicbean", 1, true) or low:find("glitter", 1, true) or low:find("stinger", 1, true) then return 3 end
+    if low:find("oil", 1, true) or low:find("enzymes", 1, true) or low:find("glue", 1, true) or low:find("extract", 1, true) then return 4 end
+    if low:find("mooncharm", 1, true) or low:find("royaljelly", 1, true) or low:find("ticket", 1, true) or low:find("tropical", 1, true) or low:find("micro", 1, true) then return 5 end
+    return 50
+end
+
+State._memory.isNightNow = function()
+    local lt = game:GetService("Lighting")
+    local ct = lt and lt.ClockTime or 12
+    return (ct >= 17.9 or ct <= 6.2)
+end
+
+State._memory.getReadyAndMinCd = function(stats)
+    local mm = State._memory
+    local now = os.clock()
+    local unlocked = getUnlockedBeeCount(stats)
+    local _, _, hon = getCoreStats()
+    local toys = workspace:FindFirstChild("Toys")
+    local ready = {}
+    local minCd = 999999
+    local blockedReason = nil
+
+    for _, tgt in ipairs(mm.targets) do
+        local remRetry = (mm.retryAt[tgt.name] and math.max(0, mm.retryAt[tgt.name] - now)) or 0
+        local toy = toys and toys:FindFirstChild(tgt.name)
+        local rem = remRetry
+        if toy then
+            local cdObj = toy:FindFirstChild("Cooldown")
+            local cdSec = (cdObj and cdObj:IsA("NumberValue") and cdObj.Value > 0) and cdObj.Value or 28800
+            if stats and type(stats.ToyTimes) == "table" and stats.ToyTimes[tgt.name] then
+                local lastUse = tonumber(stats.ToyTimes[tgt.name]) or 0
+                if lastUse > 0 then
+                    rem = math.max(rem, math.max(0, cdSec - (workspace:GetServerTimeNow() - lastUse)))
+                end
+            end
+        else
+            rem = math.max(rem, 120)
+        end
+
+        if unlocked < tgt.minBees then
+            if not blockedReason then blockedReason = string.format("%d🐝", tgt.minBees) end
+        elseif hon < tgt.cost then
+            if not blockedReason then blockedReason = "Mało miodu" end
+        elseif rem <= 0 and toy then
+            table.insert(ready, tgt)
+        elseif rem < minCd then
+            minCd = rem
+        end
+    end
+    return ready, (minCd < 999999 and minCd or 0), blockedReason
+end
+
+State._memory.collectGridSlots = function(frame)
+    local grid = frame and frame:FindFirstChild("GuiGrid", true)
+    if not grid then return {} end
+    local list = {}
+    for _, slot in ipairs(grid:GetChildren()) do
+        if slot:IsA("GuiObject") and slot.Name:find("Slot", 1, true) then
+            local btn = nil
+            for _, d in ipairs(slot:GetDescendants()) do
+                if d:IsA("ImageButton") and d.Name == "ObjButton" and d.Visible then
+                    btn = d
+                    break
+                end
+            end
+            if btn then
+                table.insert(list, {
+                    slot = slot,
+                    btn = btn,
+                    x = slot.AbsolutePosition.X,
+                    y = slot.AbsolutePosition.Y,
+                })
+            end
+        end
+    end
+    table.sort(list, function(a, b)
+        if math.abs(a.y - b.y) > 8 then return a.y < b.y end
+        return a.x < b.x
+    end)
+    return list
+end
+
+State._memory.solveOpenBoard = function(tgtShort)
+    local mm = State._memory
+    local sg = PG and PG:FindFirstChild("ScreenGui")
+    local ml = sg and sg:FindFirstChild("MinigameLayer")
+    local frame = ml and ml:FindFirstChild("MemoryMatchFrame", true)
+    if not (ml and ml.Visible and frame) then return 0 end
+
+    -- Wait for badge-chance intro animation so Grid.InputActive becomes true
+    task.wait(1.7)
+    if not (ml.Visible and frame.Parent) then return 0 end
+
+    local slots = mm.collectGridSlots(frame)
+    if #slots < 4 then return 0 end
+
+    local evFolder = ReplicatedStorage:FindFirstChild("Events")
+    local mmEv = evFolder and evFolder:FindFirstChild("MemoryMatchEvent")
+    local lastReveal = nil
+    local revConn = nil
+    if mmEv and mmEv:IsA("RemoteEvent") then
+        revConn = mmEv.OnClientEvent:Connect(function(pkt)
+            if type(pkt) == "table" and pkt.Action == "RevealTile" then
+                lastReveal = {
+                    idx = tonumber(pkt.TileIndex),
+                    kind = tostring(pkt.TileType or ""),
+                    at = os.clock(),
+                }
+            end
+        end)
+    end
+
+    local known = {}
+    local matched = {}
+    local pairsFound = 0
+
+    local function isBoardAlive()
+        return Active and State.AutoMemoryMatch and ml.Visible and frame.Parent ~= nil
+    end
+
+    local function revealSlot(idx)
+        local entry = slots[idx]
+        if not (entry and entry.btn and entry.btn.Parent and entry.btn.Visible) then return nil end
+        local t0 = os.clock()
+        lastReveal = nil
+        clickButtonSafe(entry.btn)
+        local waitEnd = t0 + 1.4
+        while isBoardAlive() and os.clock() < waitEnd do
+            if lastReveal and lastReveal.at >= t0 and lastReveal.kind ~= "" then
+                known[idx] = lastReveal.kind
+                return lastReveal.kind
+            end
+            task.wait(0.05)
+        end
+        return known[idx]
+    end
+
+    local function pickBestKnownPair()
+        local bestA, bestB, bestPrio = nil, nil, 999
+        for a = 1, #slots - 1 do
+            if not matched[a] and known[a] and slots[a].btn.Visible then
+                for b = a + 1, #slots do
+                    if not matched[b] and known[b] == known[a] and slots[b].btn.Visible then
+                        local pr = mm.getPriority(known[a])
+                        if pr < bestPrio then
+                            bestPrio = pr
+                            bestA = a
+                            bestB = b
+                        end
+                    end
+                end
+            end
+        end
+        return bestA, bestB
+    end
+
+    local function pickUnknown(excludeIdx)
+        for i = 1, #slots do
+            if i ~= excludeIdx and not matched[i] and not known[i] and slots[i].btn and slots[i].btn.Visible then
+                return i
+            end
+        end
+        for i = 1, #slots do
+            if i ~= excludeIdx and not matched[i] and slots[i].btn and slots[i].btn.Visible then
+                return i
+            end
+        end
+        return nil
+    end
+
+    local okSolve = pcall(function()
+        for turn = 1, 20 do
+            if not isBoardAlive() then break end
+            State.MemoryStatus = string.format("🧠 %s (%d par)", tgtShort, pairsFound)
+            State.Status = string.format("🧠 Memory Match (%s) — tura %d | par: %d", tgtShort, turn, pairsFound)
+
+            local ka, kb = pickBestKnownPair()
+            if ka and kb then
+                revealSlot(ka)
+                task.wait(0.25)
+                if isBoardAlive() then
+                    revealSlot(kb)
+                end
+                matched[ka] = true
+                matched[kb] = true
+                pairsFound = pairsFound + 1
+                task.wait(0.95)
+            else
+                local a = pickUnknown(nil)
+                if not a then break end
+                local typeA = revealSlot(a)
+                if not isBoardAlive() then break end
+
+                local twinB = nil
+                if typeA and typeA ~= "" then
+                    for b = 1, #slots do
+                        if b ~= a and not matched[b] and known[b] == typeA and slots[b].btn and slots[b].btn.Visible then
+                            twinB = b
+                            break
+                        end
+                    end
+                end
+
+                if twinB then
+                    task.wait(0.22)
+                    revealSlot(twinB)
+                    matched[a] = true
+                    matched[twinB] = true
+                    pairsFound = pairsFound + 1
+                    task.wait(0.95)
+                else
+                    local b = pickUnknown(a)
+                    if not b then break end
+                    task.wait(0.22)
+                    local typeB = revealSlot(b)
+                    if typeA and typeB and typeA == typeB then
+                        matched[a] = true
+                        matched[b] = true
+                        pairsFound = pairsFound + 1
+                    end
+                    task.wait(1.05)
+                end
+            end
+        end
+    end)
+    if revConn then pcall(function() revConn:Disconnect() end) end
+    if not okSolve then warn("[BSS Memory err]") end
+    -- Wait briefly for MinigameLayer to close cleanly after final chance
+    local closeWait = os.clock() + 3.0
+    while Active and ml.Visible and os.clock() < closeWait do
+        task.wait(0.15)
+    end
+    return pairsFound
+end
+
+State._memory.run = function()
+    local mm = State._memory
+    if mm.busy or not State.AutoMemoryMatch then return false end
+
+    local stats = fetchPlayerStatsSafe(false)
+    if not stats then return false end
+
+    local readyList, minCd, blockedReason = mm.getReadyAndMinCd(stats)
+    if #readyList == 0 then
+        if minCd > 0 then
+            State.MemoryStatus = string.format("CD: %s (#%d)", State._booster.formatCd(minCd), mm.played)
+        elseif blockedReason then
+            State.MemoryStatus = string.format("%s (#%d)", blockedReason, mm.played)
+        end
+        return false
+    end
+
+    local toys = workspace:FindFirstChild("Toys")
+    if not toys then return false end
+
+    mm.busy = true
+    BusyWithQuestAction = true
+    setCollectorActive(false)
+    local prevField = State.SelectedField
+    local anyPlayed = false
+
+    local okRun, errRun = pcall(function()
+        for _, tgt in ipairs(readyList) do
+            if not (Active and State.AutoMemoryMatch) or State.ForceConvert or BusyWithPlanter then
+                break
+            end
+            local toy = toys:FindFirstChild(tgt.name)
+            local padPos = State._booster.getPadPos(toy)
+            if toy and padPos then
+                State.MemoryStatus = "🧠 Lecę: " .. tgt.short
+                State.Status = "🧠 Lecę na " .. tgt.name .. "..."
+
+                local okMove = glideToPos(padPos, 140, function()
+                    return (not Active) or (not State.AutoMemoryMatch) or State.ForceConvert or BusyWithPlanter
+                end)
+                if not okMove then break end
+
+                local root, hum = getCharParts()
+                if root then
+                    State._setPlatformStand(hum, false)
+                    State._setWalkAnim(hum, false)
+                    zeroVel(root)
+                end
+                task.wait(0.35)
+
+                local vis, abTxt, ab = getActivateButtonText()
+                local lowAb = tostring(abTxt or ""):lower()
+                if vis and (lowAb:find("wait", 1, true) or lowAb:find("cooldown", 1, true) or lowAb:find("ready in", 1, true) or lowAb:find("night", 1, true) and lowAb:find("only", 1, true)) then
+                    local mmVal, ssVal = lowAb:match("(%d+):(%d+)")
+                    local onlyM = lowAb:match("(%d+)%s*m")
+                    local cdWait = (mmVal and ssVal) and (tonumber(mmVal) * 60 + tonumber(ssVal) + 3) or (onlyM and (tonumber(onlyM) * 60 + 5)) or 180
+                    mm.retryAt[tgt.name] = os.clock() + cdWait
+                else
+                    if VirtualInputMgr then
+                        pcall(function()
+                            VirtualInputMgr:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+                            task.wait(0.07)
+                            VirtualInputMgr:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+                        end)
+                    elseif vis and ab then
+                        clickButtonSafe(ab)
+                    end
+
+                    local sg = PG and PG:FindFirstChild("ScreenGui")
+                    local ml = sg and sg:FindFirstChild("MinigameLayer")
+                    local openEnd = os.clock() + 2.2
+                    while Active and os.clock() < openEnd do
+                        if ml and ml.Visible and ml:FindFirstChild("MemoryMatchFrame", true) then break end
+                        task.wait(0.1)
+                    end
+                    if not (ml and ml.Visible) and ToyEventEv then
+                        pcall(function() ToyEventEv:FireServer(tgt.name) end)
+                        local openEnd2 = os.clock() + 1.8
+                        while Active and os.clock() < openEnd2 do
+                            if ml and ml.Visible and ml:FindFirstChild("MemoryMatchFrame", true) then break end
+                            task.wait(0.1)
+                        end
+                    end
+
+                    if ml and ml.Visible and ml:FindFirstChild("MemoryMatchFrame", true) then
+                        local found = mm.solveOpenBoard(tgt.short)
+                        mm.played = mm.played + 1
+                        mm.retryAt[tgt.name] = nil
+                        anyPlayed = true
+                        State.MemoryStatus = string.format("✅ %s (%d par)", tgt.short, found)
+                        task.wait(0.6)
+                    else
+                        mm.retryAt[tgt.name] = os.clock() + 180.0
+                        State.MemoryStatus = "⏳ Niedostępny: " .. tgt.short
+                    end
+                end
+            else
+                mm.retryAt[tgt.name] = os.clock() + 120.0
+            end
+        end
+    end)
+
+    if not okRun then warn("[BSS MemoryRun err]:", errRun) end
+
+    setCharNoclip(false)
+    setCollectorActive(false)
+    State.SelectedField = prevField
+    BusyWithQuestAction = false
+    mm.busy = false
+    State._sprinkler.lastField = nil
+    return anyPlayed
+end
+
+-- ============================================================================
 -- AUTO SPECIAL SPROUT SUMMONER (LEGENDARY SPROUT — PRIORITY 4B, NO CONFLICTS)
 -- ============================================================================
 State._specSprout.findToy = function()
@@ -5884,6 +6253,25 @@ task.spawn(function()
                 State.BoosterStatus = "Booster: OFF"
             end
 
+            -- Priority 5C: Auto Memory Match (5M Night & 25M Extreme, full memory + Star Jelly priority)
+            if State.AutoMemoryMatch and not State.Converting and not State.ForceConvert and not BusyWithQuestAction and not BusyWithPlanter and not BusyWithSprout and not PuffState.busy and not State._meteor.busy and not State._firefly.busy and not State._vicious.busy and not State._bloom.busy and not State._booster.busy and not State._memory.busy then
+                if (os.clock() - State._memory.lastScanAt) >= 6.0 then
+                    State._memory.lastScanAt = os.clock()
+                    local stM = fetchPlayerStatsSafe(false)
+                    local rMem, mCd, mBlk = State._memory.getReadyAndMinCd(stM)
+                    if #rMem > 0 then
+                        State._memory.run()
+                        return
+                    elseif mCd > 0 then
+                        State.MemoryStatus = string.format("CD: %s (#%d)", State._booster.formatCd(mCd), State._memory.played)
+                    elseif mBlk then
+                        State.MemoryStatus = string.format("%s (#%d)", mBlk, State._memory.played)
+                    end
+                end
+            elseif not State.AutoMemoryMatch then
+                State.MemoryStatus = "Memory: OFF"
+            end
+
             -- Priority 5: Auto Quest (ignores manual AutoFarm when ON)
             if State.AutoQuest then
                 local bear = State.SelectedQuestBear or "Black Bear"
@@ -6064,6 +6452,7 @@ task.spawn(function()
             State._vicious.model = nil
             State._sprinkler.busy = false
             State._booster.busy = false
+            State._memory.busy = false
             State._specSprout.busy = false
             State._bloom.busy = false
             GuiBusy = false
@@ -6932,8 +7321,13 @@ do
         vl.Parent = box
         return vl
     end
-    State._ui.wFieldLbl   = makeMiniTile(398, 70, "🗺️ POLE",      Theme.TextPrimary)
-    State._ui.wPlanterLbl = makeMiniTile(474, 68, "🪴 PLANTERY",  Theme.StatusMint)
+    local memBtn = makeBtn(ovCard, "🧠 MEMORY: ON", UDim2.new(0, 398, 0, 22), UDim2.new(0, 144, 0, 36), Theme.StatusMintDark)
+    memBtn.TextSize = 8
+    local memLbl = State._ui.makeStatusBox(ovCard, State.MemoryStatus, UDim2.new(0, 398, 0, 62), UDim2.new(0, 144, 0, 40), Theme.StatusMint)
+    memLbl.TextSize = 8
+    State._ui.memBtn = memBtn
+    State._ui.memLbl = memLbl
+
     State._ui.wWatchLbl   = makeMiniTile(548, 64, "🛡️ WATCH",     Theme.CardStroke)
 
     State._bloomUI = {
@@ -7318,6 +7712,7 @@ local function refreshUI()
     if State._ui.meteorLbl then State._ui.meteorLbl.Text = State.MeteorStatus end
     if State._ui.fireflyLbl then State._ui.fireflyLbl.Text = State.FireflyStatus end
     if State._ui.viciousLbl then State._ui.viciousLbl.Text = State.ViciousStatus end
+    if State._ui.memLbl then State._ui.memLbl.Text = State.MemoryStatus end
     if State._ui.boosterLbl then State._ui.boosterLbl.Text = State.BoosterStatus end
     if State._ui.boosterDrawerBtn then
         State._ui.boosterDrawerBtn.Text = string.format("⚡ %s  %s", State.SelectedBooster, State.BoosterDrawerOpen and "▲" or "▼")
@@ -7421,6 +7816,9 @@ local function refreshUI()
     if State._ui.viciousBtn then
         syncPill(State._ui.viciousBtn, State.AutoVicious, "⚔️ VICIOUS: ON", "⚔️ VICIOUS: OFF", Theme.AccentViolet, Theme.StatusRose)
     end
+    if State._ui.memBtn then
+        syncPill(State._ui.memBtn, State.AutoMemoryMatch, "🧠 MEMORY: ON", "🧠 MEMORY: OFF", Theme.StatusMintDark, Theme.StatusMint)
+    end
     if State._ui.boosterBtn then
         syncPill(State._ui.boosterBtn, State.AutoBooster, "⚡ BOOSTER: ON", "⚡ BOOSTER: OFF", Theme.StatusMintDark, Theme.StatusMint)
     end
@@ -7452,6 +7850,7 @@ local function shutdownAll()
     State.AutoFireflies = false
     State.AutoVicious = false
     State.AutoBooster = false
+    State.AutoMemoryMatch = false
     State.AutoBloom = false
     State.BloomsOnField = false
     State.SpeedHaste = false
@@ -7818,6 +8217,22 @@ if State._ui.viciousBtn then
     end)
 end
 
+if State._ui.memBtn then
+    State._ui.memBtn.MouseButton1Click:Connect(function()
+        State.AutoMemoryMatch = not State.AutoMemoryMatch
+        State._memory.lastScanAt = 0
+        table.clear(State._memory.retryAt)
+        if not State.AutoMemoryMatch then
+            State._memory.busy = false
+            State.MemoryStatus = "Memory: OFF"
+        else
+            State.MemoryStatus = "Memory: Skanuję..."
+        end
+        saveConfig(true)
+        refreshUI()
+    end)
+end
+
 if State._bloomUI.drawerBtn then
     State._bloomUI.drawerBtn.MouseButton1Click:Connect(function()
         State.BloomDrawerOpen = not State.BloomDrawerOpen
@@ -7940,6 +8355,7 @@ State._watchdog.recover = function()
     State.AutoFireflies = false
     State.AutoVicious = false
     State.AutoBooster = false
+    State.AutoMemoryMatch = false
     State.AutoBloom = false
     State.BloomsOnField = false
     State.AutoAttach = false
@@ -7983,6 +8399,8 @@ State._watchdog.recover = function()
     State._sprinkler.busy = false
     State._booster.busy = false
     table.clear(State._booster.retryAt)
+    State._memory.busy = false
+    table.clear(State._memory.retryAt)
     State._specSprout.busy = false
     State._specSprout.retryAt = 0
     State._bloom.busy = false
@@ -8034,6 +8452,7 @@ State._watchdog.recover = function()
     State.MeteorStatus = "Meteor: OFF"
     State.FireflyStatus = "Fireflies: OFF"
     State.ViciousStatus = "Vicious: OFF"
+    State.MemoryStatus = "Memory: OFF"
     State.BoosterStatus = "Booster: Skanuję..."
     State.BloomStatus = "Bloom: OFF"
     State.BloomsOnFieldStatus = "Blooms Field: OFF"
