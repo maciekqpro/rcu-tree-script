@@ -4716,14 +4716,15 @@ State._memory.getReadyAndMinCd = function(stats)
 end
 
 State._memory.collectGridSlots = function(frame)
-    local grid = frame and frame:FindFirstChild("GuiGrid", true)
-    if not grid then return {} end
+    if not frame then return {} end
     local list = {}
-    for _, slot in ipairs(grid:GetChildren()) do
-        if slot:IsA("GuiObject") and slot.Name:find("Slot", 1, true) then
+    local seenSlot = {}
+    for _, slot in ipairs(frame:GetDescendants()) do
+        if slot:IsA("GuiObject") and slot.Name == "MemoryMatchGuiSlot" and not seenSlot[slot] then
+            seenSlot[slot] = true
             local btn = nil
             for _, d in ipairs(slot:GetDescendants()) do
-                if d:IsA("ImageButton") and d.Name == "ObjButton" and d.Visible then
+                if d:IsA("GuiButton") and d.Name == "ObjButton" and d.Visible then
                     btn = d
                     break
                 end
@@ -4752,11 +4753,19 @@ State._memory.solveOpenBoard = function(tgtShort)
     local frame = ml and ml:FindFirstChild("MemoryMatchFrame", true)
     if not (ml and ml.Visible and frame) then return 0 end
 
-    -- Wait for badge-chance intro animation so Grid.InputActive becomes true
-    task.wait(1.7)
+    -- Wait for badge-chance intro animation so tiles become clickable (InputActive + ObjButton.Visible)
+    local slots = {}
+    local readyEnd = os.clock() + 4.5
+    while Active and State.AutoMemoryMatch and ml.Visible and frame.Parent and os.clock() < readyEnd do
+        slots = mm.collectGridSlots(frame)
+        if #slots >= 4 then
+            break
+        end
+        task.wait(0.15)
+    end
+    task.wait(0.45)
     if not (ml.Visible and frame.Parent) then return 0 end
-
-    local slots = mm.collectGridSlots(frame)
+    slots = mm.collectGridSlots(frame)
     if #slots < 4 then return 0 end
 
     local evFolder = ReplicatedStorage:FindFirstChild("Events")
@@ -4788,8 +4797,17 @@ State._memory.solveOpenBoard = function(tgtShort)
         if not (entry and entry.btn and entry.btn.Parent and entry.btn.Visible) then return nil end
         local t0 = os.clock()
         lastReveal = nil
-        clickButtonSafe(entry.btn)
-        local waitEnd = t0 + 1.4
+        if type(firesignal) == "function" then
+            pcall(firesignal, entry.btn.MouseButton1Down)
+            pcall(firesignal, entry.btn.MouseButton1Click)
+            pcall(firesignal, entry.btn.MouseButton1Up)
+            pcall(firesignal, entry.btn.Activated)
+            task.wait(0.16)
+        end
+        if not (lastReveal and lastReveal.at >= t0 and lastReveal.kind ~= "") then
+            clickButtonVim(entry.btn, true)
+        end
+        local waitEnd = t0 + 1.5
         while isBoardAlive() and os.clock() < waitEnd do
             if lastReveal and lastReveal.at >= t0 and lastReveal.kind ~= "" then
                 known[idx] = lastReveal.kind
@@ -5430,15 +5448,16 @@ task.spawn(function()
             end
 
             local pol, cap = getCoreStats()
-            -- Priority 1: Convert at hive (manual ForceConvert always runs; AutoConvert waits until active events finish!)
-            local importantEventBusy = BusyWithSprout
-                or PuffState.busy
+            -- Priority 1: Convert at hive (manual ForceConvert always runs; AutoConvert waits during loot windows & non-pollen events, but DOES convert during active Sprout so pollen can still pop it!)
+            local importantEventBusy = (BusyWithSprout and SproutState.lootUntil > 0)
+                or (PuffState.busy and PuffState.lootUntil > 0)
                 or State._meteor.busy
                 or State._firefly.busy
                 or State._vicious.busy
                 or (State._vicious.lootUntil > 0)
-                or State._bloom.busy
+                or (State._bloom.busy and State._bloom.sweepUntil > 0)
                 or State._sprinkler.busy
+                or State._memory.busy
                 or BusyWithPlanter
             if State.ForceConvert or (isFarmingActive() and not importantEventBusy and State.AutoConvert and cap > 0 and pol >= cap * 0.99) then
                 convertAtHive()
