@@ -692,7 +692,7 @@ local function glideToPos(targetPos, speedStuds, stopIfFn)
     if not (root and hum and hum.Health > 0 and targetPos) then return false end
     if targetPos.X ~= targetPos.X or targetPos.Y ~= targetPos.Y or targetPos.Z ~= targetPos.Z then return false end
 
-    local dest = Vector3.new(targetPos.X, math.clamp(targetPos.Y + 3.2, -20, 260), targetPos.Z)
+    local dest = Vector3.new(targetPos.X, math.clamp(targetPos.Y + 3.2, -20, 420), targetPos.Z)
     local startPos = root.Position
     local totalDist = (dest - startPos).Magnitude
     if totalDist <= 5 then
@@ -704,7 +704,7 @@ local function glideToPos(targetPos, speedStuds, stopIfFn)
 
     local spd = math.clamp(tonumber(speedStuds) or 140, 75, 145)
     local horizStart = Vector2.new(dest.X - startPos.X, dest.Z - startPos.Z).Magnitude
-    local cruiseY = math.clamp(math.max(dest.Y + 14, math.min(startPos.Y, dest.Y + 32)), dest.Y + 8, 250)
+    local cruiseY = math.clamp(math.max(dest.Y + 14, math.min(startPos.Y, dest.Y + 32)), dest.Y + 8, 440)
     local prevT = os.clock()
     local maxEnd = prevT + math.clamp(totalDist / spd + 8.0, 4.0, 35.0)
     -- Direct glide when close (<= 85 studs) — never climb vertically into the sky
@@ -723,7 +723,7 @@ local function glideToPos(targetPos, speedStuds, stopIfFn)
 
         local cur = root.Position
         -- If character somehow got flung high up (mobile glitch / slope / mob knockback), snap Y back down
-        if cur.Y > cruiseY + 25 or cur.Y > 280 then
+        if cur.Y > cruiseY + 25 or cur.Y > 460 then
             cur = Vector3.new(cur.X, cruiseY, cur.Z)
             root.CFrame = CFrame.new(cur)
             zeroVel(root)
