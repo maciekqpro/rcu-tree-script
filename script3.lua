@@ -7229,9 +7229,13 @@ do
     State._ui.sprinklerBtn = makeBtn(quickCard, "🚿 SPRINKLER: ON", UDim2.new(0.5, 4, 0, 118), UDim2.new(0.5, -4, 0, 28), Theme.StatusMintDark)
     State._ui.sprinklerBtn.TextSize = 8
 
-    NowConvBtn = makeBtn(quickCard, "🏠 KONWERTUJ TERAZ W ULU", UDim2.new(0, 0, 0, 150), UDim2.new(1, 0, 0, 30), Theme.AccentViolet)
-    NowConvBtn.TextSize = 10
+    NowConvBtn = makeBtn(quickCard, "🏠 KONWERTUJ", UDim2.new(0, 0, 0, 150), UDim2.new(0.52, -4, 0, 30), Theme.AccentViolet)
+    NowConvBtn.TextSize = 9
     State._ui.setBtnTheme(NowConvBtn, "nowconv", Theme.AccentViolet, Theme.AccentHover, Theme.CardStroke, 0.42)
+
+    State._ui.copyBeesBtn = makeBtn(quickCard, "🐝 KOPIUJ PSZCZOŁY", UDim2.new(0.52, 4, 0, 150), UDim2.new(0.48, -4, 0, 30), Theme.StatusMintDark)
+    State._ui.copyBeesBtn.TextSize = 8
+    State._ui.setBtnTheme(State._ui.copyBeesBtn, "copybees", Theme.StatusMintDark, Color3.fromRGB(30, 74, 62), Theme.StatusMint, 0.35)
 
     -- Card 3 (Bottom Left): Auto Quest
     local questCard = State._ui.makeCard(dash, "🐻 AUTO QUEST", UDim2.new(0, 0, 0, 218), UDim2.new(0, 326, 0, 166), 3)
@@ -8039,6 +8043,70 @@ NowConvBtn.MouseButton1Click:Connect(function()
     end
     refreshUI()
 end)
+
+if State._ui.copyBeesBtn then
+    State._ui.copyBeesBtn.MouseButton1Click:Connect(function()
+        local stats = fetchPlayerStatsSafe(true)
+        local hc = stats and stats.Honeycomb
+        if type(hc) ~= "table" then
+            State.Status = "❌ Nie udało się odczytać ula (Honeycomb)!"
+            refreshUI()
+            return
+        end
+        local entries = {}
+        local function visit(keyStr, cell)
+            if type(cell) ~= "table" then return end
+            local rawType = cell.Type or cell.BeeType or cell.Name
+            if not rawType then return end
+            local xs, ys = tostring(keyStr):match("x(%d+)[^%d]*y(%d+)")
+            local x = tonumber(xs) or 0
+            local y = tonumber(ys) or 0
+            local bName = tostring(rawType):lower()
+            if not bName:find("bee$", 1, false) then
+                bName = bName .. " bee"
+            end
+            if cell.Gifted == true then
+                bName = "gifted " .. bName
+            end
+            table.insert(entries, { x = x, y = y, label = bName })
+        end
+        for k, v in pairs(hc) do
+            if type(v) == "table" then
+                if v.Type or v.BeeType or v.Name then
+                    visit(k, v)
+                else
+                    for k2, v2 in pairs(v) do
+                        visit(tostring(k) .. "." .. tostring(k2), v2)
+                    end
+                end
+            end
+        end
+        -- Sort bottom-to-top (y ascending), left-to-right (x ascending)
+        table.sort(entries, function(a, b)
+            if a.y ~= b.y then return a.y < b.y end
+            return a.x < b.x
+        end)
+        local lines = {}
+        for i, e in ipairs(entries) do
+            table.insert(lines, string.format("%d %s", i, e.label))
+        end
+        local outTxt = table.concat(lines, "\n")
+        if type(setclipboard) == "function" then
+            pcall(setclipboard, outTxt)
+        end
+        if type(writefile) == "function" then
+            pcall(writefile, "BSS_HiveBees.txt", outTxt)
+        end
+        State.Status = string.format("🐝 Skopiowano %d pszczół do schowka!", #entries)
+        State._ui.copyBeesBtn.Text = string.format("✅ %d PSZCZÓŁ!", #entries)
+        task.delay(1.8, function()
+            if State._ui.copyBeesBtn and State._ui.copyBeesBtn.Parent then
+                State._ui.copyBeesBtn.Text = "🐝 KOPIUJ PSZCZOŁY"
+            end
+        end)
+        refreshUI()
+    end)
+end
 
 QuestBtn.MouseButton1Click:Connect(function()
     State.AutoQuest = not State.AutoQuest
