@@ -4471,11 +4471,10 @@ State._booster.getSelectedNames = function()
             list = { "Field Booster", "Red Field Booster", "Blue Field Booster" }
         end
     end
-    -- 2-in-1: always include Blueberry, Strawberry, Glue & Royal Jelly Dispensers
+    -- 2-in-1: always include Blueberry, Strawberry & Glue Dispensers
     table.insert(list, "Blueberry Dispenser")
     table.insert(list, "Strawberry Dispenser")
     table.insert(list, "Glue Dispenser")
-    table.insert(list, "Royal Jelly Dispenser")
     return list
 end
 
