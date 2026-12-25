@@ -8065,7 +8065,16 @@ if State._ui.copyBeesBtn then
             if not bName:find("bee$", 1, false) then
                 bName = bName .. " bee"
             end
-            if cell.Gifted == true then
+            local isGifted = (cell.Gifted == true)
+            if not isGifted and type(cell.Traits) == "table" then
+                for _, tr in pairs(cell.Traits) do
+                    if tostring(tr):lower() == "gifted" then
+                        isGifted = true
+                        break
+                    end
+                end
+            end
+            if isGifted then
                 bName = "gifted " .. bName
             end
             table.insert(entries, { x = x, y = y, label = bName })
