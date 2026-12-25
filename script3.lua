@@ -970,7 +970,7 @@ local function findNearestFieldToken(fieldPos, fieldSize, myPos, dangerZones)
 
     local now = os.clock()
     for part, t in pairs(RecentlyTouchedTokens) do
-        if (now - t) > 0.55 or not part.Parent then
+        if (now - t) > 0.40 or not part.Parent then
             RecentlyTouchedTokens[part] = nil
         end
     end
@@ -1009,7 +1009,7 @@ local function dashToFieldToken(tok, fieldPos, fieldSize)
     local root, hum = getCharParts()
     if not (root and hum and hum.Health > 0) then return end
 
-    local speed = 142
+    local speed = 112
     local prevT = os.clock()
     local endT = prevT + 1.5
     local zones = getActiveDangerZones()
@@ -1040,7 +1040,12 @@ local function dashToFieldToken(tok, fieldPos, fieldSize)
         local dest = Vector3.new(tp.X, standY, tp.Z)
         local cur = root.Position
         local flatDist = math.sqrt((dest.X - cur.X)^2 + (dest.Z - cur.Z)^2)
-        if flatDist <= 3.8 then
+        if flatDist <= 1.6 then
+            State._stepTo(root, hum, dest, dest, 2.0)
+            if type(firetouchinterest) == "function" then
+                pcall(firetouchinterest, root, tok, 0)
+                pcall(firetouchinterest, root, tok, 1)
+            end
             RecentlyTouchedTokens[tok] = os.clock()
             break
         end
@@ -1049,7 +1054,7 @@ local function dashToFieldToken(tok, fieldPos, fieldSize)
         prevT = now
 
         local diff = dest - cur
-        local step = math.min(speed * dt, 4.7)
+        local step = math.min(speed * dt, 3.2)
         local nextPos = (diff.Magnitude <= step) and dest or (cur + diff.Unit * step)
         nextPos = Vector3.new(
             math.clamp(nextPos.X, fieldPos.X - fieldSize.X * 0.47, fieldPos.X + fieldSize.X * 0.47),
@@ -1057,7 +1062,7 @@ local function dashToFieldToken(tok, fieldPos, fieldSize)
             math.clamp(nextPos.Z, fieldPos.Z - fieldSize.Z * 0.47, fieldPos.Z + fieldSize.Z * 0.47)
         )
         nextPos = pushPosSafeFromDanger(nextPos, fieldPos, fieldSize, zones)
-        State._stepTo(root, hum, nextPos, dest, 4.8)
+        State._stepTo(root, hum, nextPos, dest, 3.4)
         RunService.Heartbeat:Wait()
     end
 
@@ -1072,7 +1077,7 @@ local function findNearestAnyToken(myPos, maxDist, dangerZones)
 
     local now = os.clock()
     for part, t in pairs(RecentlyTouchedTokens) do
-        if (now - t) > 0.55 or not part.Parent then
+        if (now - t) > 0.40 or not part.Parent then
             RecentlyTouchedTokens[part] = nil
         end
     end
@@ -1109,7 +1114,7 @@ local function dashToAnyToken(tok)
     local root, hum = getCharParts()
     if not (root and hum and hum.Health > 0) then return end
 
-    local speed = 142
+    local speed = 112
     local prevT = os.clock()
     local endT = prevT + 1.5
     local zones = getActiveDangerZones()
@@ -1138,7 +1143,12 @@ local function dashToAnyToken(tok)
         local dest = Vector3.new(tp.X, tp.Y + 2.5, tp.Z)
         local cur = root.Position
         local flatDist = math.sqrt((dest.X - cur.X)^2 + (dest.Z - cur.Z)^2)
-        if flatDist <= 3.8 then
+        if flatDist <= 1.6 then
+            State._stepTo(root, hum, dest, dest, 2.0)
+            if type(firetouchinterest) == "function" then
+                pcall(firetouchinterest, root, tok, 0)
+                pcall(firetouchinterest, root, tok, 1)
+            end
             RecentlyTouchedTokens[tok] = os.clock()
             break
         end
@@ -1147,10 +1157,10 @@ local function dashToAnyToken(tok)
         prevT = now
 
         local diff = dest - cur
-        local step = math.min(speed * dt, 4.7)
+        local step = math.min(speed * dt, 3.2)
         local nextPos = (diff.Magnitude <= step) and dest or (cur + diff.Unit * step)
         nextPos = pushPosSafeFromDanger(nextPos, nil, nil, zones)
-        State._stepTo(root, hum, nextPos, dest, 4.8)
+        State._stepTo(root, hum, nextPos, dest, 3.4)
         RunService.Heartbeat:Wait()
     end
 
@@ -1963,18 +1973,19 @@ local function readBearQuest(bearName, forceRefresh)
 
     for _, d in ipairs(qMenu:GetDescendants()) do
         if d.Name == "QuestBox" then
-            local tb = d:FindFirstChild("TitleBarBG") and d.TitleBarBG:FindFirstChild("TitleBar")
+            local tbBG = d:FindFirstChild("TitleBarBG")
+            local tb = (tbBG and tbBG:FindFirstChild("TitleBar")) or d:FindFirstChild("TitleBar", true)
             local title = tb and tostring(tb.Text or "") or ""
             if title ~= "" then
                 local tasks = {}
                 local talkNpc = nil
 
-                for _, ch in ipairs(d:GetChildren()) do
-                    if ch.Name == "TaskBar" then
-                        local desc = ch:FindFirstChild("Description")
-                        local fill = ch:FindFirstChild("FillBar")
+                for _, ch in ipairs(d:GetDescendants()) do
+                    if ch:IsA("TextLabel") and ch.Name == "Description" then
+                        local taskHolder = ch.Parent
+                        local fill = taskHolder and taskHolder:FindFirstChild("FillBar")
                         local fillScale = fill and fill.Size.X.Scale or 0
-                        local descTxt = desc and tostring(desc.Text or "") or ""
+                        local descTxt = tostring(ch.Text or "")
                         local tObj, cur, goal, isDone, tNpc = parseTaskTextToObj(descTxt)
                         if tNpc then talkNpc = tNpc end
                         if fillScale >= 0.999 then isDone = true end
@@ -4722,16 +4733,27 @@ State._memory.collectGridSlots = function(frame)
     if not frame then return {} end
     local list = {}
     local seenSlot = {}
+    local function getTileButton(slot)
+        -- Inner GuiTile's ObjButton is the one connected to OnClick(RegisterTileSelected)
+        local innerTile = slot:FindFirstChild("GuiTile", true)
+        if innerTile then
+            for _, d in ipairs(innerTile:GetDescendants()) do
+                if d:IsA("GuiButton") and d.Name == "ObjButton" and d.Visible then
+                    return d
+                end
+            end
+        end
+        for _, d in ipairs(slot:GetDescendants()) do
+            if d:IsA("GuiButton") and d.Name == "ObjButton" and d.Visible then
+                return d
+            end
+        end
+        return nil
+    end
     for _, slot in ipairs(frame:GetDescendants()) do
         if slot:IsA("GuiObject") and slot.Name == "MemoryMatchGuiSlot" and not seenSlot[slot] then
             seenSlot[slot] = true
-            local btn = nil
-            for _, d in ipairs(slot:GetDescendants()) do
-                if d:IsA("GuiButton") and d.Name == "ObjButton" and d.Visible then
-                    btn = d
-                    break
-                end
-            end
+            local btn = getTileButton(slot)
             if btn then
                 table.insert(list, {
                     slot = slot,
@@ -4793,36 +4815,17 @@ State._memory.solveOpenBoard = function(tgtShort)
     end
 
     local known = {}
+    local tried = {}
     local matched = {}
     local pairsFound = 0
+    local nextCursor = 1
 
     local function isBoardAlive()
         return Active and State.AutoMemoryMatch and ml.Visible and frame.Parent ~= nil
     end
 
-    local function revealSlot(idx)
-        local entry = slots[idx]
-        if not (entry and entry.btn and entry.btn.Parent and entry.btn.Visible) then return nil end
-        local alreadyKnown = known[idx]
-        local t0 = os.clock()
-        lastReveal = nil
-        if type(firesignal) == "function" then
-            pcall(firesignal, entry.btn.Activated)
-            pcall(firesignal, entry.btn.MouseButton1Click)
-            task.wait(0.14)
-        end
-        if alreadyKnown then
-            -- Already revealed in an earlier turn: MemoryMatch handles it locally without server RevealTile
-            if type(firesignal) ~= "function" then
-                clickButtonVim(entry.btn, true)
-            end
-            task.wait(0.22)
-            return alreadyKnown
-        end
-        if not (lastReveal and lastReveal.at >= t0 and lastReveal.kind ~= "") then
-            clickButtonVim(entry.btn, true)
-        end
-        local waitEnd = t0 + 1.6
+    local function waitForReveal(idx, t0, timeoutSec)
+        local waitEnd = t0 + timeoutSec
         while isBoardAlive() and os.clock() < waitEnd do
             if lastReveal and lastReveal.at >= t0 and lastReveal.kind ~= "" then
                 known[idx] = lastReveal.kind
@@ -4830,7 +4833,33 @@ State._memory.solveOpenBoard = function(tgtShort)
             end
             task.wait(0.05)
         end
-        return known[idx]
+        return nil
+    end
+
+    local function revealSlot(idx)
+        local entry = slots[idx]
+        if not (entry and entry.btn and entry.btn.Parent and entry.btn.Visible) then return nil end
+        tried[idx] = true
+        local alreadyKnown = known[idx]
+        local t0 = os.clock()
+        lastReveal = nil
+        if type(firesignal) == "function" then
+            pcall(firesignal, entry.btn.Activated)
+        else
+            clickButtonVim(entry.btn, true)
+        end
+        if alreadyKnown then
+            task.wait(0.25)
+            return alreadyKnown
+        end
+        -- Wait properly for server RevealTile (avoid double-clicking while WaitingForResponse = true)
+        local got = waitForReveal(idx, t0, 0.85)
+        if got then return got end
+        if isBoardAlive() then
+            clickButtonVim(entry.btn, true)
+            got = waitForReveal(idx, t0, 1.35)
+        end
+        return got or known[idx]
     end
 
     local function pickBestKnownPair()
@@ -4852,9 +4881,16 @@ State._memory.solveOpenBoard = function(tgtShort)
         return bestA, bestB
     end
 
-    local function pickUnknown(excludeIdx)
+    -- Strictly advance cursor 1,2 -> 3,4 -> 5,6 ... never re-pick slot 1 after it was already tried!
+    local function pickNextUntried(excludeIdx)
+        for i = nextCursor, #slots do
+            if i ~= excludeIdx and not matched[i] and not tried[i] and slots[i].btn and slots[i].btn.Visible then
+                nextCursor = i + 1
+                return i
+            end
+        end
         for i = 1, #slots do
-            if i ~= excludeIdx and not matched[i] and not known[i] and slots[i].btn and slots[i].btn.Visible then
+            if i ~= excludeIdx and not matched[i] and not tried[i] and slots[i].btn and slots[i].btn.Visible then
                 return i
             end
         end
@@ -4875,7 +4911,7 @@ State._memory.solveOpenBoard = function(tgtShort)
             local ka, kb = pickBestKnownPair()
             if ka and kb then
                 revealSlot(ka)
-                task.wait(0.25)
+                task.wait(0.28)
                 if isBoardAlive() then
                     revealSlot(kb)
                 end
@@ -4884,7 +4920,7 @@ State._memory.solveOpenBoard = function(tgtShort)
                 pairsFound = pairsFound + 1
                 task.wait(1.15)
             else
-                local a = pickUnknown(nil)
+                local a = pickNextUntried(nil)
                 if not a then break end
                 local typeA = revealSlot(a)
                 if not isBoardAlive() then break end
@@ -4900,16 +4936,16 @@ State._memory.solveOpenBoard = function(tgtShort)
                 end
 
                 if twinB then
-                    task.wait(0.25)
+                    task.wait(0.28)
                     revealSlot(twinB)
                     matched[a] = true
                     matched[twinB] = true
                     pairsFound = pairsFound + 1
                     task.wait(1.15)
                 else
-                    local b = pickUnknown(a)
+                    local b = pickNextUntried(a)
                     if not b then break end
-                    task.wait(0.25)
+                    task.wait(0.28)
                     local typeB = revealSlot(b)
                     if typeA and typeB and typeA == typeB then
                         matched[a] = true
@@ -4917,7 +4953,7 @@ State._memory.solveOpenBoard = function(tgtShort)
                         pairsFound = pairsFound + 1
                         task.wait(1.15)
                     else
-                        task.wait(0.85)
+                        task.wait(0.90)
                     end
                 end
             end
