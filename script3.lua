@@ -6114,8 +6114,8 @@ task.spawn(function()
                 convertAtHive()
                 return
             elseif isFarmingActive() and not importantEventBusy and State.AutoConvert and cap > 0 and pol >= cap * 0.99 then
-                State.Status = "⏳ Plecak pełny — sprawdzam za 1.5s..."
-                local waitEnd = os.clock() + 1.5
+                State.Status = "⏳ Plecak pełny — sprawdzam za 3s..."
+                local waitEnd = os.clock() + 3.0
                 while Active and State.AutoConvert and not State.ForceConvert and os.clock() < waitEnd do
                     task.wait(0.1)
                 end
@@ -8904,8 +8904,15 @@ if State._ui.copyStatsBtn then
         local sg = PG and PG:FindFirstChild("ScreenGui")
         local menus = sg and sg:FindFirstChild("Menus")
         local children = menus and menus:FindFirstChild("Children")
-        local settingsMenu = (children and (children:FindFirstChild("Settings") or children:FindFirstChild("Stats")))
-            or (menus and menus:FindFirstChild("Settings", true))
+        local settingsMenu = nil
+        if children then
+            settingsMenu = children:FindFirstChild("Settings")
+                or children:FindFirstChild("Stats")
+                or children:FindFirstChild("Modifiers")
+        end
+        if not settingsMenu and menus then
+            settingsMenu = menus:FindFirstChild("Settings", true) or menus:FindFirstChild("Stats", true)
+        end
 
         local lines = {}
         local seen = {}
@@ -8921,11 +8928,26 @@ if State._ui.copyStatsBtn then
             table.insert(lines, txt)
         end
 
-        if settingsMenu then
+        local function isMultiplierLike(s)
+            local low = tostring(s or ""):lower()
+            if low:find("%%") or low:find("x%d") or low:find("%+") then return true end
+            if low:find("convert", 1, true) or low:find("pollen", 1, true) or low:find("capacity", 1, true)
+                or low:find("honey", 1, true) or low:find("critical", 1, true) or low:find("attack", 1, true)
+                or low:find("defense", 1, true) or low:find("speed", 1, true) or low:find("loot", 1, true)
+                or low:find("goo", 1, true) or low:find("instant", 1, true) or low:find("bond", 1, true)
+                or low:find("energy", 1, true) or low:find("bee ", 1, true) or low:find("ability", 1, true)
+                or low:find("flame", 1, true) or low:find("bubble", 1, true) or low:find("buzz", 1, true)
+                or low:find("bomb", 1, true) or low:find("rate", 1, true) or low:find("luck", 1, true) then
+                return true
+            end
+            return false
+        end
+
+        local function scanContainer(root)
+            if not root then return end
             local rows = {}
             local handledLabels = {}
-            -- Group row frames that hold 2 TextLabels (name + value), sorted top-to-bottom visually
-            for _, obj in ipairs(settingsMenu:GetDescendants()) do
+            for _, obj in ipairs(root:GetDescendants()) do
                 if obj:IsA("GuiObject") and not obj:IsA("TextLabel") and not obj:IsA("TextButton") then
                     local directLabels = {}
                     for _, ch in ipairs(obj:GetChildren()) do
@@ -8939,21 +8961,19 @@ if State._ui.copyStatsBtn then
                         end)
                         local kTxt = tostring(directLabels[1].Text):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
                         local vTxt = tostring(directLabels[2].Text):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
-                        if #kTxt > 0 and #vTxt > 0 and (vTxt:find("%d") or kTxt:find(":", 1, true)) then
-                            local y = obj.AbsolutePosition.Y
-                            local lo = obj.LayoutOrder or 0
+                        if #kTxt > 0 and #vTxt > 0 and (vTxt:find("%d") or isMultiplierLike(kTxt)) then
                             handledLabels[directLabels[1]] = true
                             handledLabels[directLabels[2]] = true
                             local sep = kTxt:find(":$", 1, false) and " " or ": "
-                            table.insert(rows, { y = y, lo = lo, text = kTxt .. sep .. vTxt })
+                            table.insert(rows, { y = obj.AbsolutePosition.Y, lo = obj.LayoutOrder or 0, text = kTxt .. sep .. vTxt })
                         end
                     end
                 end
             end
-            for _, lbl in ipairs(settingsMenu:GetDescendants()) do
+            for _, lbl in ipairs(root:GetDescendants()) do
                 if lbl:IsA("TextLabel") and not handledLabels[lbl] and lbl.Text and #lbl.Text > 0 then
                     local t = tostring(lbl.Text):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
-                    if (t:find(":", 1, true) and t:find("%d")) or t:find("%%") or t:find("x%d") or t:find("%d+%.%d+") then
+                    if t:find("%d") and (isMultiplierLike(t) or t:find(":", 1, true)) then
                         table.insert(rows, { y = lbl.AbsolutePosition.Y, lo = lbl.LayoutOrder or 0, text = t })
                     end
                 end
@@ -8967,25 +8987,48 @@ if State._ui.copyStatsBtn then
             end
         end
 
+        -- 1) Prefer the visible Settings/Stats menu first
+        scanContainer(settingsMenu)
+
+        -- 2) If empty, check any open Stats/Settings menu child inside Menus.Children
+        if #lines == 0 and children then
+            for _, ch in ipairs(children:GetChildren()) do
+                if ch.Visible then
+                    scanContainer(ch)
+                end
+            end
+        end
+
+        -- 3) Fallback ONLY to Modifiers (multipliers/buffs), NEVER stats.Totals (lifetime counts)
         if #lines == 0 then
             local stats = fetchPlayerStatsSafe(true)
-            if stats and type(stats.Totals) == "table" then
+            local mods = stats and (stats.Modifiers or stats.Stats)
+            if type(mods) == "table" then
                 local keys = {}
-                for k, v in pairs(stats.Totals) do
-                    if type(v) == "number" or type(v) == "string" then
-                        table.insert(keys, tostring(k))
-                    end
+                for k in pairs(mods) do
+                    table.insert(keys, tostring(k))
                 end
                 table.sort(keys)
                 for _, k in ipairs(keys) do
-                    addLine(k .. ": " .. tostring(stats.Totals[k]))
+                    local v = mods[k]
+                    if type(v) == "number" or type(v) == "string" then
+                        addLine(k .. ": " .. tostring(v))
+                    end
                 end
             end
         end
 
         if #lines == 0 then
-            State.Status = "❌ Nie znaleziono statystyk (otwórz menu Settings w grze)!"
-            State._ui.copyStatsBtn.Text = "❌ BRAK"
+            local dbg = {}
+            if children then
+                for _, ch in ipairs(children:GetChildren()) do
+                    table.insert(dbg, ch.Name .. (ch.Visible and "[VIS]" or ""))
+                end
+            end
+            local msg = "Brak statystyk. Otworz zakladke Settings (zebatka) w grze! Menus: " .. table.concat(dbg, ", ")
+            if type(setclipboard) == "function" then pcall(setclipboard, msg) end
+            State.Status = "❌ Otwórz menu Settings (zębatka) i kliknij ponownie!"
+            State._ui.copyStatsBtn.Text = "❌ OTWÓRZ"
         else
             local outTxt = table.concat(lines, "\n")
             if type(setclipboard) == "function" then
@@ -8994,7 +9037,7 @@ if State._ui.copyStatsBtn then
             if type(writefile) == "function" then
                 pcall(writefile, "BSS_Stats.txt", outTxt)
             end
-            State.Status = string.format("📊 Skopiowano %d statystyk do schowka!", #lines)
+            State.Status = string.format("📊 Skopiowano %d mnożników/statystyk!", #lines)
             State._ui.copyStatsBtn.Text = string.format("✅ %d STAT!", #lines)
         end
         task.delay(1.8, function()
