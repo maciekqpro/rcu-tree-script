@@ -5274,7 +5274,7 @@ end
 
 State._beesmas.collectNear = function(centerPos, durationSec)
     if not centerPos then return end
-    local dur = durationSec or 10.0
+    local dur = durationSec or 20.0
     -- Wait briefly for physical tokens to pop out around the Beesmas machine
     local waitEnd = os.clock() + 0.65
     while Active and State.AutoBeesmas and not State.ForceConvert and os.clock() < waitEnd do
@@ -5416,8 +5416,8 @@ State._beesmas.run = function()
                         anyUsed = true
                         if item.dropsTokens then
                             State.BeesmasStatus = "🎁 Zbieram tokeny: " .. toyName
-                            State.Status = "🎁 " .. toyName .. ": zbieram tokeny (10s)..."
-                            bm.collectNear(padPos, 10.0)
+                            State.Status = "🎁 " .. toyName .. ": zbieram tokeny (20s)..."
+                            bm.collectNear(padPos, 20.0)
                         else
                             task.wait(0.35)
                         end
@@ -7996,7 +7996,7 @@ do
 
     local bmOpts = {}
     for i, item in ipairs(State._beesmas.items) do
-        local tag = item.dropsTokens and " [10s]" or ""
+        local tag = item.dropsTokens and " [20s]" or ""
         local ob = makeBtn(bmDrawer, "  ☑ " .. item.label .. tag,
             UDim2.new(0, 8, 0, 6 + (i - 1) * 28), UDim2.new(1, -20, 0, 24), Theme.BtnBase)
         ob.TextSize = 9
