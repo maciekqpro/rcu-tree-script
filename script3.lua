@@ -7930,13 +7930,17 @@ do
     State._ui.sprinklerBtn = makeBtn(quickCard, "🚿 SPRINKLER: ON", UDim2.new(0.5, 4, 0, 118), UDim2.new(0.5, -4, 0, 28), Theme.StatusMintDark)
     State._ui.sprinklerBtn.TextSize = 8
 
-    NowConvBtn = makeBtn(quickCard, "🏠 KONWERTUJ", UDim2.new(0, 0, 0, 150), UDim2.new(0.52, -4, 0, 30), Theme.AccentViolet)
-    NowConvBtn.TextSize = 9
+    NowConvBtn = makeBtn(quickCard, "🏠 KONWERTUJ", UDim2.new(0, 0, 0, 150), UDim2.new(0.36, -3, 0, 30), Theme.AccentViolet)
+    NowConvBtn.TextSize = 8
     State._ui.setBtnTheme(NowConvBtn, "nowconv", Theme.AccentViolet, Theme.AccentHover, Theme.CardStroke, 0.42)
 
-    State._ui.copyBeesBtn = makeBtn(quickCard, "🐝 KOPIUJ PSZCZOŁY", UDim2.new(0.52, 4, 0, 150), UDim2.new(0.48, -4, 0, 30), Theme.StatusMintDark)
+    State._ui.copyBeesBtn = makeBtn(quickCard, "🐝 PSZCZOŁY", UDim2.new(0.36, 1, 0, 150), UDim2.new(0.32, -2, 0, 30), Theme.StatusMintDark)
     State._ui.copyBeesBtn.TextSize = 8
     State._ui.setBtnTheme(State._ui.copyBeesBtn, "copybees", Theme.StatusMintDark, Color3.fromRGB(30, 74, 62), Theme.StatusMint, 0.35)
+
+    State._ui.copyStatsBtn = makeBtn(quickCard, "📊 STATYSTYKI", UDim2.new(0.68, 3, 0, 150), UDim2.new(0.32, -3, 0, 30), Theme.StatusMintDark)
+    State._ui.copyStatsBtn.TextSize = 8
+    State._ui.setBtnTheme(State._ui.copyStatsBtn, "copystats", Theme.StatusMintDark, Color3.fromRGB(30, 74, 62), Theme.StatusMint, 0.35)
 
     -- Card 3 (Bottom Left): Auto Quest
     local questCard = State._ui.makeCard(dash, "🐻 AUTO QUEST", UDim2.new(0, 0, 0, 218), UDim2.new(0, 326, 0, 166), 3)
@@ -8888,7 +8892,114 @@ if State._ui.copyBeesBtn then
         State._ui.copyBeesBtn.Text = string.format("✅ %d PSZCZÓŁ!", #entries)
         task.delay(1.8, function()
             if State._ui.copyBeesBtn and State._ui.copyBeesBtn.Parent then
-                State._ui.copyBeesBtn.Text = "🐝 KOPIUJ PSZCZOŁY"
+                State._ui.copyBeesBtn.Text = "🐝 PSZCZOŁY"
+            end
+        end)
+        refreshUI()
+    end)
+end
+
+if State._ui.copyStatsBtn then
+    State._ui.copyStatsBtn.MouseButton1Click:Connect(function()
+        local sg = PG and PG:FindFirstChild("ScreenGui")
+        local menus = sg and sg:FindFirstChild("Menus")
+        local children = menus and menus:FindFirstChild("Children")
+        local settingsMenu = (children and (children:FindFirstChild("Settings") or children:FindFirstChild("Stats")))
+            or (menus and menus:FindFirstChild("Settings", true))
+
+        local lines = {}
+        local seen = {}
+        local function addLine(txt)
+            txt = tostring(txt or ""):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+            if #txt < 3 or seen[txt] then return end
+            local low = txt:lower()
+            if low == "settings" or low == "options" or low == "close" or low == "music" or low == "sound"
+                or low == "sfx" or low == "redeem" or low == "submit" or low == "enter code" or low == "promo codes" then
+                return
+            end
+            seen[txt] = true
+            table.insert(lines, txt)
+        end
+
+        if settingsMenu then
+            local rows = {}
+            local handledLabels = {}
+            -- Group row frames that hold 2 TextLabels (name + value), sorted top-to-bottom visually
+            for _, obj in ipairs(settingsMenu:GetDescendants()) do
+                if obj:IsA("GuiObject") and not obj:IsA("TextLabel") and not obj:IsA("TextButton") then
+                    local directLabels = {}
+                    for _, ch in ipairs(obj:GetChildren()) do
+                        if ch:IsA("TextLabel") and ch.Text and #ch.Text > 0 then
+                            table.insert(directLabels, ch)
+                        end
+                    end
+                    if #directLabels == 2 then
+                        table.sort(directLabels, function(a, b)
+                            return a.AbsolutePosition.X < b.AbsolutePosition.X
+                        end)
+                        local kTxt = tostring(directLabels[1].Text):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+                        local vTxt = tostring(directLabels[2].Text):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+                        if #kTxt > 0 and #vTxt > 0 and (vTxt:find("%d") or kTxt:find(":", 1, true)) then
+                            local y = obj.AbsolutePosition.Y
+                            local lo = obj.LayoutOrder or 0
+                            handledLabels[directLabels[1]] = true
+                            handledLabels[directLabels[2]] = true
+                            local sep = kTxt:find(":$", 1, false) and " " or ": "
+                            table.insert(rows, { y = y, lo = lo, text = kTxt .. sep .. vTxt })
+                        end
+                    end
+                end
+            end
+            for _, lbl in ipairs(settingsMenu:GetDescendants()) do
+                if lbl:IsA("TextLabel") and not handledLabels[lbl] and lbl.Text and #lbl.Text > 0 then
+                    local t = tostring(lbl.Text):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+                    if (t:find(":", 1, true) and t:find("%d")) or t:find("%%") or t:find("x%d") or t:find("%d+%.%d+") then
+                        table.insert(rows, { y = lbl.AbsolutePosition.Y, lo = lbl.LayoutOrder or 0, text = t })
+                    end
+                end
+            end
+            table.sort(rows, function(a, b)
+                if math.abs(a.y - b.y) > 2 then return a.y < b.y end
+                return a.lo < b.lo
+            end)
+            for _, r in ipairs(rows) do
+                addLine(r.text)
+            end
+        end
+
+        if #lines == 0 then
+            local stats = fetchPlayerStatsSafe(true)
+            if stats and type(stats.Totals) == "table" then
+                local keys = {}
+                for k, v in pairs(stats.Totals) do
+                    if type(v) == "number" or type(v) == "string" then
+                        table.insert(keys, tostring(k))
+                    end
+                end
+                table.sort(keys)
+                for _, k in ipairs(keys) do
+                    addLine(k .. ": " .. tostring(stats.Totals[k]))
+                end
+            end
+        end
+
+        if #lines == 0 then
+            State.Status = "❌ Nie znaleziono statystyk (otwórz menu Settings w grze)!"
+            State._ui.copyStatsBtn.Text = "❌ BRAK"
+        else
+            local outTxt = table.concat(lines, "\n")
+            if type(setclipboard) == "function" then
+                pcall(setclipboard, outTxt)
+            end
+            if type(writefile) == "function" then
+                pcall(writefile, "BSS_Stats.txt", outTxt)
+            end
+            State.Status = string.format("📊 Skopiowano %d statystyk do schowka!", #lines)
+            State._ui.copyStatsBtn.Text = string.format("✅ %d STAT!", #lines)
+        end
+        task.delay(1.8, function()
+            if State._ui.copyStatsBtn and State._ui.copyStatsBtn.Parent then
+                State._ui.copyStatsBtn.Text = "📊 STATYSTYKI"
             end
         end)
         refreshUI()
