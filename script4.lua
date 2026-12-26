@@ -267,7 +267,7 @@ gui.DisplayOrder = 999999
 gui.Parent = guiParent
 
 local Main = Instance.new("Frame")
-Main.Size = UDim2.new(0, 300, 0, 198)
+Main.Size = UDim2.new(0, 300, 0, 236)
 Main.Position = UDim2.new(1, -316, 0, 70)
 Main.BackgroundColor3 = Color3.fromRGB(16, 14, 24)
 Main.BorderSizePixel = 0
@@ -285,7 +285,7 @@ local function updateScale()
     if not cam then return end
     local vp = cam.ViewportSize
     if vp.Y > 0 and vp.Y < 460 then
-        Scale.Scale = math.clamp((vp.Y - 30) / 230, 0.65, 0.95)
+        Scale.Scale = math.clamp((vp.Y - 30) / 268, 0.65, 0.95)
     elseif vp.X > 0 and vp.X < 350 then
         Scale.Scale = math.clamp((vp.X - 20) / 320, 0.65, 0.95)
     else
@@ -390,6 +390,32 @@ local HopBtn     = makeBtn(104, 0, 12, 1, -24, 32, "🎲 NOWY LOSOWY SERWER", Co
 local SaveBtn    = makeBtn(142, 0, 12, 0.5, -16, 28, "💾 ZAPISZ SERWER", Color3.fromRGB(36, 145, 98))
 local JoinSavBtn = makeBtn(142, 0.5, 4, 0.5, -16, 28, "🚀 DOŁĄCZ ZAPISANY", Color3.fromRGB(60, 115, 200))
 local SavedInfo  = makeLbl(174, 18, SavedServer and ("Zapisany: " .. SavedServer.jobId:sub(1, 18) .. "...") or "Brak zapisanego serwera", Color3.fromRGB(165, 160, 190), 9, false)
+
+local PasteBox = Instance.new("TextBox")
+PasteBox.Position = UDim2.new(0, 12, 0, 196)
+PasteBox.Size = UDim2.new(1, -104, 0, 28)
+PasteBox.BackgroundColor3 = Color3.fromRGB(28, 24, 42)
+PasteBox.BorderSizePixel = 0
+PasteBox.Text = ""
+PasteBox.PlaceholderText = "Wklej JobId lub Teleport..."
+PasteBox.PlaceholderColor3 = Color3.fromRGB(130, 125, 155)
+PasteBox.TextColor3 = Color3.fromRGB(235, 230, 255)
+PasteBox.TextSize = 9
+PasteBox.Font = Enum.Font.GothamMedium
+PasteBox.TextXAlignment = Enum.TextXAlignment.Left
+PasteBox.ClearTextOnFocus = false
+PasteBox.ClipsDescendants = true
+PasteBox.Parent = Main
+Instance.new("UICorner", PasteBox).CornerRadius = UDim.new(0, 8)
+local pbPad = Instance.new("UIPadding", PasteBox)
+pbPad.PaddingLeft = UDim.new(0, 8)
+pbPad.PaddingRight = UDim.new(0, 6)
+local pbStroke = Instance.new("UIStroke", PasteBox)
+pbStroke.Color = Color3.fromRGB(139, 92, 246)
+pbStroke.Thickness = 1
+pbStroke.Transparency = 0.55
+
+local JoinBoxBtn = makeBtn(196, 1, -86, 0, 74, 28, "DOŁĄCZ", Color3.fromRGB(16, 185, 129))
 
 local function shutdownAll()
     Active = false
@@ -513,6 +539,43 @@ JoinSavBtn.MouseButton1Click:Connect(function()
     pcall(function()
         TeleportService:TeleportToPlaceInstance(SavedServer.placeId or game.PlaceId, SavedServer.jobId, LP)
     end)
+end)
+
+JoinBoxBtn.MouseButton1Click:Connect(function()
+    local raw = tostring(PasteBox.Text or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if raw == "" then
+        StatusLbl.TextColor3 = Color3.fromRGB(250, 204, 21)
+        StatusLbl.Text = "⚠️ Wklej najpierw JobId lub kod ze schowka!"
+        return
+    end
+    -- Support full TeleportToPlaceInstance(placeId, "jobId", ...), placeId:jobId, or raw JobId UUID
+    local pidStr, jid = raw:match("TeleportToPlaceInstance%s*%(%s*(%d+)%s*,%s*[\"']([%w%-]+)[\"']")
+    if not jid then
+        pidStr, jid = raw:match("^(%d+)[:%s]+([%w%-]+)$")
+    end
+    if not jid then
+        jid = raw:match("([0-9a-fA-F]+%-[0-9a-fA-F]+%-[0-9a-fA-F]+%-[0-9a-fA-F]+%-[0-9a-fA-F]+)")
+            or raw:match("([%w%-]+)")
+    end
+    if not jid or #jid < 8 then
+        StatusLbl.TextColor3 = Color3.fromRGB(248, 113, 113)
+        StatusLbl.Text = "❌ Nieprawidłowy JobId!"
+        return
+    end
+    local targetPid = tonumber(pidStr) or game.PlaceId
+    BusyHop = false
+    RetryLeft = 0
+    StatusLbl.TextColor3 = Color3.fromRGB(52, 211, 153)
+    StatusLbl.Text = "🚀 Dołączam: " .. jid:sub(1, 12) .. "..."
+    saveConfig()
+    queueHopScript()
+    local okTp, errTp = pcall(function()
+        TeleportService:TeleportToPlaceInstance(targetPid, jid, LP)
+    end)
+    if not okTp then
+        StatusLbl.TextColor3 = Color3.fromRGB(248, 113, 113)
+        StatusLbl.Text = "❌ Błąd TP: " .. tostring(errTp):sub(1, 24)
+    end
 end)
 
 table.insert(Conns, TeleportService.TeleportInitFailed:Connect(function(_, result)
