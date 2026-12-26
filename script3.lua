@@ -7999,39 +7999,30 @@ do
     PuffLbl.TextSize = 9
 
     local meteorCard = State._ui.makeCard(wp, "☄️ AUTO METEOR", UDim2.new(0, 386, 0, 128), UDim2.new(0, 250, 0, 116), 3)
-    local meteorBtn = makeBtn(meteorCard, "☄️ AUTO METEOR: OFF", UDim2.new(0, 0, 0, 22), UDim2.new(1, 0, 0, 32), Theme.BtnBase)
-    meteorBtn.TextSize = 10
-    local meteorLbl = State._ui.makeStatusBox(meteorCard, State.MeteorStatus, UDim2.new(0, 0, 0, 60), UDim2.new(1, 0, 0, 32), Theme.StatusAmber)
-    meteorLbl.TextSize = 9
-    State._ui.meteorBtn = meteorBtn
-    State._ui.meteorLbl = meteorLbl
+    State._ui.meteorBtn = makeBtn(meteorCard, "☄️ AUTO METEOR: OFF", UDim2.new(0, 0, 0, 22), UDim2.new(1, 0, 0, 32), Theme.BtnBase)
+    State._ui.meteorBtn.TextSize = 10
+    State._ui.meteorLbl = State._ui.makeStatusBox(meteorCard, State.MeteorStatus, UDim2.new(0, 0, 0, 60), UDim2.new(1, 0, 0, 32), Theme.StatusAmber)
+    State._ui.meteorLbl.TextSize = 9
 
     local ovCard = State._ui.makeCard(wp, "⚡ BOOSTER, ✨ FIREFLIES, ⚔️ VICIOUS, 🧠 MEMORY & 🎄 BEESMAS", UDim2.new(0, 0, 0, 256), UDim2.new(1, 0, 0, 128), 3)
-    local bsDrawerBtn = makeBtn(ovCard, "⚡ Tryb: Wszystkie Boostery  ▼", UDim2.new(0, 0, 0, 22), UDim2.new(0, 120, 0, 24), Theme.BtnBase)
-    bsDrawerBtn.TextSize = 8
-    bsDrawerBtn.TextXAlignment = Enum.TextXAlignment.Left
-    Instance.new("UIPadding", bsDrawerBtn).PaddingLeft = UDim.new(0, 6)
-    local bsBtn = makeBtn(ovCard, "⚡ BOOSTER: ON", UDim2.new(0, 0, 0, 50), UDim2.new(0, 120, 0, 26), Theme.StatusMintDark)
-    bsBtn.TextSize = 8
-    local bsLbl = State._ui.makeStatusBox(ovCard, State.BoosterStatus, UDim2.new(0, 0, 0, 80), UDim2.new(0, 120, 0, 22), Theme.StatusAmber)
-    bsLbl.TextSize = 8
-    State._ui.boosterDrawerBtn = bsDrawerBtn
-    State._ui.boosterBtn = bsBtn
-    State._ui.boosterLbl = bsLbl
+    State._ui.boosterDrawerBtn = makeBtn(ovCard, "⚡ Tryb: Wszystkie Boostery  ▼", UDim2.new(0, 0, 0, 22), UDim2.new(0, 120, 0, 24), Theme.BtnBase)
+    State._ui.boosterDrawerBtn.TextSize = 8
+    State._ui.boosterDrawerBtn.TextXAlignment = Enum.TextXAlignment.Left
+    Instance.new("UIPadding", State._ui.boosterDrawerBtn).PaddingLeft = UDim.new(0, 6)
+    State._ui.boosterBtn = makeBtn(ovCard, "⚡ BOOSTER: ON", UDim2.new(0, 0, 0, 50), UDim2.new(0, 120, 0, 26), Theme.StatusMintDark)
+    State._ui.boosterBtn.TextSize = 8
+    State._ui.boosterLbl = State._ui.makeStatusBox(ovCard, State.BoosterStatus, UDim2.new(0, 0, 0, 80), UDim2.new(0, 120, 0, 22), Theme.StatusAmber)
+    State._ui.boosterLbl.TextSize = 8
 
-    local ffBtn = makeBtn(ovCard, "✨ FIREFLIES: OFF", UDim2.new(0, 126, 0, 22), UDim2.new(0, 92, 0, 36), Theme.BtnBase)
-    ffBtn.TextSize = 8
-    local ffLbl = State._ui.makeStatusBox(ovCard, State.FireflyStatus, UDim2.new(0, 126, 0, 62), UDim2.new(0, 92, 0, 40), Theme.StatusAmber)
-    ffLbl.TextSize = 8
-    State._ui.fireflyBtn = ffBtn
-    State._ui.fireflyLbl = ffLbl
+    State._ui.fireflyBtn = makeBtn(ovCard, "✨ FIREFLIES: OFF", UDim2.new(0, 126, 0, 22), UDim2.new(0, 92, 0, 36), Theme.BtnBase)
+    State._ui.fireflyBtn.TextSize = 8
+    State._ui.fireflyLbl = State._ui.makeStatusBox(ovCard, State.FireflyStatus, UDim2.new(0, 126, 0, 62), UDim2.new(0, 92, 0, 40), Theme.StatusAmber)
+    State._ui.fireflyLbl.TextSize = 8
 
-    local vicBtn = makeBtn(ovCard, "⚔️ VICIOUS: OFF", UDim2.new(0, 224, 0, 22), UDim2.new(0, 92, 0, 36), Theme.BtnBase)
-    vicBtn.TextSize = 8
-    local vicLbl = State._ui.makeStatusBox(ovCard, State.ViciousStatus, UDim2.new(0, 224, 0, 62), UDim2.new(0, 92, 0, 40), Theme.StatusRose)
-    vicLbl.TextSize = 8
-    State._ui.viciousBtn = vicBtn
-    State._ui.viciousLbl = vicLbl
+    State._ui.viciousBtn = makeBtn(ovCard, "⚔️ VICIOUS: OFF", UDim2.new(0, 224, 0, 22), UDim2.new(0, 92, 0, 36), Theme.BtnBase)
+    State._ui.viciousBtn.TextSize = 8
+    State._ui.viciousLbl = State._ui.makeStatusBox(ovCard, State.ViciousStatus, UDim2.new(0, 224, 0, 62), UDim2.new(0, 92, 0, 40), Theme.StatusRose)
+    State._ui.viciousLbl.TextSize = 8
 
     local function makeMiniTile(xOff, w, cap, col)
         local box = Instance.new("Frame")
@@ -8074,24 +8065,19 @@ do
         vl.Parent = box
         return vl
     end
-    local memBtn = makeBtn(ovCard, "🧠 MEMORY: ON", UDim2.new(0, 322, 0, 22), UDim2.new(0, 108, 0, 36), Theme.StatusMintDark)
-    memBtn.TextSize = 8
-    local memLbl = State._ui.makeStatusBox(ovCard, State.MemoryStatus, UDim2.new(0, 322, 0, 62), UDim2.new(0, 108, 0, 40), Theme.StatusMint)
-    memLbl.TextSize = 8
-    State._ui.memBtn = memBtn
-    State._ui.memLbl = memLbl
+    State._ui.memBtn = makeBtn(ovCard, "🧠 MEMORY: ON", UDim2.new(0, 322, 0, 22), UDim2.new(0, 108, 0, 36), Theme.StatusMintDark)
+    State._ui.memBtn.TextSize = 8
+    State._ui.memLbl = State._ui.makeStatusBox(ovCard, State.MemoryStatus, UDim2.new(0, 322, 0, 62), UDim2.new(0, 108, 0, 40), Theme.StatusMint)
+    State._ui.memLbl.TextSize = 8
 
-    local bmDrawerBtn = makeBtn(ovCard, "🎄 Lista (9/9)  ▼", UDim2.new(0, 436, 0, 22), UDim2.new(0, 120, 0, 24), Theme.BtnBase)
-    bmDrawerBtn.TextSize = 8
-    bmDrawerBtn.TextXAlignment = Enum.TextXAlignment.Left
-    Instance.new("UIPadding", bmDrawerBtn).PaddingLeft = UDim.new(0, 6)
-    local bmBtn = makeBtn(ovCard, "🎄 BEESMAS: OFF", UDim2.new(0, 436, 0, 50), UDim2.new(0, 120, 0, 26), Theme.BtnBase)
-    bmBtn.TextSize = 8
-    local bmLbl = State._ui.makeStatusBox(ovCard, State.BeesmasStatus, UDim2.new(0, 436, 0, 80), UDim2.new(0, 120, 0, 22), Theme.StatusMint)
-    bmLbl.TextSize = 8
-    State._ui.beesmasDrawerBtn = bmDrawerBtn
-    State._ui.beesmasBtn = bmBtn
-    State._ui.beesmasLbl = bmLbl
+    State._ui.beesmasDrawerBtn = makeBtn(ovCard, "🎄 Lista (9/9)  ▼", UDim2.new(0, 436, 0, 22), UDim2.new(0, 120, 0, 24), Theme.BtnBase)
+    State._ui.beesmasDrawerBtn.TextSize = 8
+    State._ui.beesmasDrawerBtn.TextXAlignment = Enum.TextXAlignment.Left
+    Instance.new("UIPadding", State._ui.beesmasDrawerBtn).PaddingLeft = UDim.new(0, 6)
+    State._ui.beesmasBtn = makeBtn(ovCard, "🎄 BEESMAS: OFF", UDim2.new(0, 436, 0, 50), UDim2.new(0, 120, 0, 26), Theme.BtnBase)
+    State._ui.beesmasBtn.TextSize = 8
+    State._ui.beesmasLbl = State._ui.makeStatusBox(ovCard, State.BeesmasStatus, UDim2.new(0, 436, 0, 80), UDim2.new(0, 120, 0, 22), Theme.StatusMint)
+    State._ui.beesmasLbl.TextSize = 8
 
     State._ui.wWatchLbl   = makeMiniTile(562, 50, "🛡️ WATCH",     Theme.CardStroke)
 
