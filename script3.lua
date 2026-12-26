@@ -7321,6 +7321,8 @@ State._ui.setMinimized = function(minimize)
         State.DrawerOpen = false
         State.BearDrawerOpen = false
         State.BloomDrawerOpen = false
+        State.BoosterDrawerOpen = false
+        State.BeesmasDrawerOpen = false
         local tw = State._ui.tween(MainScale, Theme.TweenFast, { Scale = State._ui.targetScale * 0.88 })
         task.delay(Theme.TweenFast, function()
             if Main and Main.Parent then Main.Visible = false end
@@ -8467,6 +8469,8 @@ if State._perf.ui.farmTabBtn then
         State.DrawerOpen = false
         State.BearDrawerOpen = false
         State.BloomDrawerOpen = false
+        State.BoosterDrawerOpen = false
+        State.BeesmasDrawerOpen = false
         refreshUI()
     end)
 end
@@ -8476,6 +8480,8 @@ if State._perf.ui.worldTabBtn then
         State.DrawerOpen = false
         State.BearDrawerOpen = false
         State.BloomDrawerOpen = false
+        State.BoosterDrawerOpen = false
+        State.BeesmasDrawerOpen = false
         refreshUI()
     end)
 end
@@ -8485,6 +8491,8 @@ if State._perf.ui.perfTabBtn then
         State.DrawerOpen = false
         State.BearDrawerOpen = false
         State.BloomDrawerOpen = false
+        State.BoosterDrawerOpen = false
+        State.BeesmasDrawerOpen = false
         pcall(State._perf.tick, true)
         refreshUI()
     end)
@@ -9076,6 +9084,8 @@ State._watchdog.recover = function()
     table.clear(State._booster.retryAt)
     State._memory.busy = false
     table.clear(State._memory.retryAt)
+    State._beesmas.busy = false
+    table.clear(State._beesmas.retryAt)
     State._specSprout.busy = false
     State._specSprout.retryAt = 0
     State._bloom.busy = false
@@ -9115,6 +9125,7 @@ State._watchdog.recover = function()
     State.AutoBooster = true
     State.SelectedBooster = "Wszystkie Boostery"
     State._booster.lastScanAt = 0
+    State.AutoBeesmas = false
     State.AutoConvert = true
     State.AutoClaimHive = true
     State.CollectTokens = true
@@ -9128,6 +9139,7 @@ State._watchdog.recover = function()
     State.FireflyStatus = "Fireflies: OFF"
     State.ViciousStatus = "Vicious: OFF"
     State.MemoryStatus = "Memory: OFF"
+    State.BeesmasStatus = "Beesmas: OFF"
     State.BoosterStatus = "Booster: Skanuję..."
     State.BloomStatus = "Bloom: OFF"
     State.BloomsOnFieldStatus = "Blooms Field: OFF"
