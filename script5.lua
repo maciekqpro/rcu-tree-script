@@ -15,42 +15,60 @@ local Speed = 75
 local Conns = {}
 local FlyAtt, FlyLV, FlyAO = nil, nil, nil
 
--- ✅ Pamiętamy pierwotne wartości CanCollide, żeby przywrócić je po locie
-local SavedCollisions = {}
+-- ✅ Śledzimy TYLKO części, którym zmieniliśmy CanCollide z true na false
+local NoclipParts = {}
 
 local function applyNoclip()
     local ch = LP.Character
     if not ch then return end
     for _, part in ipairs(ch:GetDescendants()) do
-        if part:IsA("BasePart") then
-            if SavedCollisions[part] == nil then
-                SavedCollisions[part] = part.CanCollide
-            end
-            if part.CanCollide then
-                pcall(function() part.CanCollide = false end)
-            end
+        if part:IsA("BasePart") and part.CanCollide then
+            NoclipParts[part] = true
+            pcall(function() part.CanCollide = false end)
         end
     end
 end
 
-local function restoreCollisions()
-    for part, val in pairs(SavedCollisions) do
+local function removeNoclip()
+    local toRemove = {}
+    for part in pairs(NoclipParts) do
         if part and part.Parent then
-            pcall(function() part.CanCollide = val end)
+            local ok = pcall(function() part.CanCollide = true end)
+            if ok then
+                table.insert(toRemove, part)
+            end
+        else
+            table.insert(toRemove, part)
         end
     end
-    table.clear(SavedCollisions)
+    for _, part in ipairs(toRemove) do
+        NoclipParts[part] = nil
+    end
 end
 
 local function cleanupPhysics()
-    -- ✅ Przywracamy kolizje przy każdym kończeniu lotu / czyszczeniu
-    restoreCollisions()
+    -- ✅ NAJPIERW niszczymy constrainty i zerujemy prędkość,
+    --    DOPIERO POTEM przywracamy kolizje — inaczej postać z prędkością 75 studs/s
+    --    "przelatuje" przez ściany zanim zdąży się zatrzymać.
     if FlyLV then pcall(function() FlyLV:Destroy() end) FlyLV = nil end
     if FlyAO then pcall(function() FlyAO:Destroy() end) FlyAO = nil end
     if FlyAtt then pcall(function() FlyAtt:Destroy() end) FlyAtt = nil end
+
     local ch = LP.Character
-    local hum = ch and ch:FindFirstChildOfClass("Humanoid")
-    if hum then pcall(function() hum.PlatformStand = false end) end
+    if ch then
+        local root = ch:FindFirstChild("HumanoidRootPart")
+        local hum  = ch:FindFirstChildOfClass("Humanoid")
+        if root then
+            pcall(function()
+                root.AssemblyLinearVelocity = Vector3.zero
+                root.AssemblyAngularVelocity = Vector3.zero
+            end)
+        end
+        removeNoclip()
+        if hum then pcall(function() hum.PlatformStand = false end) end
+    else
+        removeNoclip()
+    end
 end
 
 local function setFly(enable)
@@ -92,7 +110,6 @@ local function setFly(enable)
     FlyAO.CFrame = root.CFrame
     FlyAO.Parent = root
 
-    -- ✅ Noclip tylko w momencie włączenia lotu
     applyNoclip()
 end
 
@@ -100,7 +117,7 @@ local function shutdownAll()
     if not Active then return end
     Active = false
     Flying = false
-    cleanupPhysics() -- ✅ przywraca kolizje
+    cleanupPhysics()
     for _, c in ipairs(Conns) do
         pcall(function() c:Disconnect() end)
     end
@@ -130,7 +147,15 @@ table.insert(Conns, LP.CharacterAdded:Connect(function()
 end))
 
 table.insert(Conns, RunService.RenderStepped:Connect(function()
-    if not Active or not Flying then return end
+    if not Active then return end
+    if not Flying then
+        -- ✅ Safety net: jeśli z jakiegoś powodu zostały części z wyłączoną kolizją,
+        --    a lot jest wyłączony — przywracamy je.
+        if next(NoclipParts) ~= nil then
+            removeNoclip()
+        end
+        return
+    end
     local ch = LP.Character
     local root = ch and ch:FindFirstChild("HumanoidRootPart")
     local hum = ch and ch:FindFirstChildOfClass("Humanoid")
@@ -141,8 +166,6 @@ table.insert(Conns, RunService.RenderStepped:Connect(function()
     end
 
     hum.PlatformStand = true
-
-    -- ✅ Noclip utrzymywany tylko gdy Flying == true
     applyNoclip()
 
     local move = Vector3.zero
