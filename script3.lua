@@ -141,9 +141,11 @@ local State = {
     AutoVicious       = false,
     AutoBooster       = true,
     AutoMemoryMatch   = true,
+    AutoBeesmas       = false,
     AutoSprinkler     = true,
     SelectedBooster   = "Wszystkie Boostery",
     BoosterDrawerOpen = false,
+    BeesmasDrawerOpen = false,
     AutoBloom         = false,
     BloomsOnField     = false,
     SelectedBloomColor = "Any",
@@ -171,6 +173,7 @@ local State = {
     ViciousStatus     = "Vicious: OFF",
     MemoryStatus      = "Memory: Skanuję...",
     BoosterStatus     = "Booster: Skanuję...",
+    BeesmasStatus     = "Beesmas: OFF",
     BloomStatus       = "Bloom: OFF",
     BloomsOnFieldStatus = "Blooms Field: OFF",
     ConvertedRuns     = 0,
@@ -235,6 +238,27 @@ State._memory = {
         { name = "Night Memory Match",   short = "Night (5M)",    cost = 5000000,  minBees = 30, nightOnly = true },
     },
 }
+State._beesmas = {
+    busy = false,
+    used = 0,
+    lastScanAt = 0,
+    retryAt = {},
+    items = {
+        { name = "Stockings",         label = "Skarpety (Brown Bear)",       dropsTokens = true },
+        { name = "Honey Wreath",      label = "Wieniec (Honey Bee)",         dropsTokens = true },
+        { name = "Samovar",           label = "Samowar (Dapper Bear)",       dropsTokens = true },
+        { name = "Honeyday Candles",  label = "Świece (Riley Bee)",          dropsTokens = true },
+        { name = "Beesmas Feast",     label = "Uczta (Polar Bear)",          dropsTokens = true },
+        { name = "Onett's Lid Art",   label = "Lid Art (Onett)",             dropsTokens = true },
+        { name = "Robo Party",        label = "Robo Party (Robo Bear)",      dropsTokens = true },
+        { name = "Gingerbread House", label = "Piernikowy Dom (Mother Bear)",dropsTokens = false },
+        { name = "Snow Machine",      label = "Maszyna Śnieżna (Bucko Bee)", dropsTokens = false },
+    },
+}
+State.BeesmasSelected = {}
+for _, bmItem in ipairs(State._beesmas.items) do
+    State.BeesmasSelected[bmItem.name] = true
+end
 State._tokPrio = {
     ready = false,
     builtAt = 0,
@@ -438,6 +462,8 @@ local function saveConfig(activeFlag)
             autoVicious       = State.AutoVicious == true,
             autoBooster       = State.AutoBooster == true,
             autoMemoryMatch   = State.AutoMemoryMatch == true,
+            autoBeesmas       = State.AutoBeesmas == true,
+            beesmasSelected   = State.BeesmasSelected,
             autoSprinkler     = State.AutoSprinkler == true,
             selectedBooster   = State.SelectedBooster,
             autoBloom         = State.AutoBloom == true,
@@ -484,6 +510,14 @@ local function loadConfig()
     if type(dec.autoVicious) == "boolean" then State.AutoVicious = dec.autoVicious end
     if type(dec.autoBooster) == "boolean" then State.AutoBooster = dec.autoBooster end
     if type(dec.autoMemoryMatch) == "boolean" then State.AutoMemoryMatch = dec.autoMemoryMatch end
+    if type(dec.autoBeesmas) == "boolean" then State.AutoBeesmas = dec.autoBeesmas end
+    if type(dec.beesmasSelected) == "table" then
+        for _, bmItem in ipairs(State._beesmas.items) do
+            if type(dec.beesmasSelected[bmItem.name]) == "boolean" then
+                State.BeesmasSelected[bmItem.name] = dec.beesmasSelected[bmItem.name]
+            end
+        end
+    end
     if type(dec.autoSprinkler) == "boolean" then State.AutoSprinkler = dec.autoSprinkler end
     if type(dec.selectedBooster) == "string" then
         for _, opt in ipairs(State._booster.options) do
@@ -539,7 +573,7 @@ local function isFarmingActive()
 end
 
 local function isAnyLoopActive()
-    return State.AutoFarm or State.ForceConvert or State.AutoQuest or State.AutoWealthClock or State.AutoPlanters or State.AutoSprout or State.AutoSpecSprout or State.AutoPuffshroom or State.AutoMeteor or State.AutoFireflies or State.AutoVicious or State.AutoBooster or State.AutoMemoryMatch or State.AutoBloom or State.BloomsOnField or BusyWithPlanter or BusyWithSprout or PuffState.busy or State._meteor.busy or State._firefly.busy or State._vicious.busy or State._booster.busy or State._memory.busy or State._specSprout.busy or State._bloom.busy or ClaimingHiveNow
+    return State.AutoFarm or State.ForceConvert or State.AutoQuest or State.AutoWealthClock or State.AutoPlanters or State.AutoSprout or State.AutoSpecSprout or State.AutoPuffshroom or State.AutoMeteor or State.AutoFireflies or State.AutoVicious or State.AutoBooster or State.AutoMemoryMatch or State.AutoBeesmas or State.AutoBloom or State.BloomsOnField or BusyWithPlanter or BusyWithSprout or PuffState.busy or State._meteor.busy or State._firefly.busy or State._vicious.busy or State._booster.busy or State._memory.busy or State._beesmas.busy or State._specSprout.busy or State._bloom.busy or ClaimingHiveNow
 end
 
 -- ============================================================================
@@ -5184,6 +5218,233 @@ State._memory.run = function()
 end
 
 -- ============================================================================
+-- AUTO BEESMAS (CLAIM UNLOCKED REWARDS + 10s TOKEN SWEEP FOR TOKEN DROPPERS)
+-- ============================================================================
+State._beesmas.isUnlocked = function(toy)
+    if not toy then return false end
+    local before = toy:FindFirstChild("ModelBefore")
+    local after = toy:FindFirstChild("ModelAfter")
+    if before and not after then
+        return false
+    end
+    return true
+end
+
+State._beesmas.getCooldownRem = function(toyName, stats)
+    local bm = State._beesmas
+    local now = os.clock()
+    local remRetry = (bm.retryAt[toyName] and math.max(0, bm.retryAt[toyName] - now)) or 0
+    local toys = workspace:FindFirstChild("Toys")
+    local toy = toys and toys:FindFirstChild(toyName)
+    if not toy or not bm.isUnlocked(toy) then
+        return math.max(remRetry, 180)
+    end
+    local cdObj = toy:FindFirstChild("Cooldown")
+    local cdSec = (cdObj and cdObj:IsA("NumberValue") and cdObj.Value > 0) and cdObj.Value or 3600
+    local remSrv = 0
+    if stats and type(stats.ToyTimes) == "table" and stats.ToyTimes[toyName] then
+        local lastUse = tonumber(stats.ToyTimes[toyName]) or 0
+        if lastUse > 0 then
+            remSrv = math.max(0, cdSec - (workspace:GetServerTimeNow() - lastUse))
+        end
+    end
+    return math.max(remRetry, remSrv)
+end
+
+State._beesmas.getReadyAndMinCd = function(stats)
+    local bm = State._beesmas
+    local ready = {}
+    local minCd = 999999
+    local selCount = 0
+    for _, item in ipairs(bm.items) do
+        if State.BeesmasSelected[item.name] then
+            selCount = selCount + 1
+            local rem = bm.getCooldownRem(item.name, stats)
+            if rem <= 0 then
+                table.insert(ready, item)
+            elseif rem < minCd then
+                minCd = rem
+            end
+        end
+    end
+    return ready, (minCd < 999999 and minCd or 0), selCount
+end
+
+State._beesmas.collectNear = function(centerPos, durationSec)
+    if not centerPos then return end
+    local dur = durationSec or 10.0
+    -- Wait briefly for physical tokens to pop out around the Beesmas machine
+    local waitEnd = os.clock() + 0.65
+    while Active and State.AutoBeesmas and not State.ForceConvert and os.clock() < waitEnd do
+        RunService.Heartbeat:Wait()
+    end
+
+    local endT = os.clock() + dur
+    local prevT = os.clock()
+    local zones = getActiveDangerZones()
+    local lastZoneScan = prevT
+    local tok = nil
+    while Active and State.AutoBeesmas and not State.ForceConvert and os.clock() < endT do
+        local now = os.clock()
+        if (now - lastZoneScan) >= 0.15 then
+            lastZoneScan = now
+            zones = getActiveDangerZones()
+        end
+        local root, hum = getCharParts()
+        if not (root and hum and hum.Health > 0) then break end
+        if not tok or not tok.Parent or tok.Transparency >= 0.88 or RecentlyTouchedTokens[tok] then
+            tok = select(1, findNearestAnyToken(centerPos, 38, zones))
+        end
+        if tok and tok.Parent then
+            local tp = tok.Position
+            local dest = Vector3.new(tp.X, tp.Y + 1.8, tp.Z)
+            local cur = root.Position
+            local flatDist = math.sqrt((dest.X - cur.X)^2 + (dest.Z - cur.Z)^2)
+            if flatDist <= 3.2 then
+                State._tokPrio.collectTouch(root, hum, tok, dest)
+                tok = nil
+            else
+                local dt = math.min(now - prevT, 0.033)
+                prevT = now
+                local diff = dest - cur
+                local step = math.min(148 * dt, 4.8)
+                local nextPos = (diff.Magnitude <= step) and dest or (cur + diff.Unit * step)
+                nextPos = pushPosSafeFromDanger(nextPos, nil, nil, zones)
+                State._stepTo(root, hum, nextPos, dest, 4.8)
+            end
+        else
+            State._setWalkAnim(hum, false)
+            prevT = now
+        end
+        RunService.Heartbeat:Wait()
+    end
+    local _, humEnd = getCharParts()
+    State._setWalkAnim(humEnd, false)
+end
+
+State._beesmas.run = function()
+    local bm = State._beesmas
+    if bm.busy or not State.AutoBeesmas then return false end
+
+    local stats = fetchPlayerStatsSafe(false)
+    if not stats then return false end
+
+    local readyList, minCd, selCount = bm.getReadyAndMinCd(stats)
+    if selCount == 0 then
+        State.BeesmasStatus = "Brak zaznaczonych"
+        return false
+    end
+    if #readyList == 0 then
+        State.BeesmasStatus = string.format("CD: %s (#%d)", State._booster.formatCd(minCd), bm.used)
+        return false
+    end
+
+    local toys = workspace:FindFirstChild("Toys")
+    if not toys then return false end
+
+    bm.busy = true
+    BusyWithQuestAction = true
+    setCollectorActive(false)
+    local prevField = State.SelectedField
+    local anyUsed = false
+
+    local okRun, errRun = pcall(function()
+        for _, item in ipairs(readyList) do
+            if not (Active and State.AutoBeesmas) or State.ForceConvert or BusyWithPlanter then
+                break
+            end
+            local toyName = item.name
+            local toy = toys:FindFirstChild(toyName)
+            local padPos = State._booster.getPadPos(toy)
+            if toy and bm.isUnlocked(toy) and padPos then
+                local cdObj = toy:FindFirstChild("Cooldown")
+                local cdSec = (cdObj and cdObj:IsA("NumberValue") and cdObj.Value > 0) and cdObj.Value or 3600
+                local lastBefore = (stats.ToyTimes and tonumber(stats.ToyTimes[toyName])) or 0
+
+                State.BeesmasStatus = "🎄 Lecę: " .. toyName
+                State.Status = "🎄 Lecę odebrać " .. toyName .. "..."
+
+                local okMove = glideToPos(padPos, 138, function()
+                    return (not Active) or (not State.AutoBeesmas) or State.ForceConvert or BusyWithPlanter
+                end)
+                if not okMove then
+                    break
+                end
+
+                local root, hum = getCharParts()
+                if root then
+                    State._setPlatformStand(hum, false)
+                    State._setWalkAnim(hum, false)
+                    zeroVel(root)
+                end
+                task.wait(0.32)
+
+                local vis, abTxt, ab = getActivateButtonText()
+                local lowAb = tostring(abTxt or ""):lower()
+                if vis and (lowAb:find("wait", 1, true) or lowAb:find("cooldown", 1, true) or lowAb:find("ready in", 1, true)) then
+                    local mm, ss = lowAb:match("(%d+):(%d+)")
+                    local onlyM = lowAb:match("(%d+)%s*m")
+                    local cdWait = (mm and ss) and (tonumber(mm) * 60 + tonumber(ss) + 3) or (onlyM and (tonumber(onlyM) * 60 + 5)) or 180
+                    bm.retryAt[toyName] = os.clock() + cdWait
+                else
+                    if VirtualInputMgr then
+                        pcall(function()
+                            VirtualInputMgr:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+                            task.wait(0.07)
+                            VirtualInputMgr:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+                        end)
+                    elseif vis and ab then
+                        clickButtonSafe(ab)
+                    end
+                    task.wait(0.45)
+
+                    local stMid = fetchPlayerStatsSafe(true)
+                    local lastMid = (stMid and stMid.ToyTimes and tonumber(stMid.ToyTimes[toyName])) or lastBefore
+                    if lastMid <= lastBefore and ToyEventEv then
+                        pcall(function() ToyEventEv:FireServer(toyName) end)
+                        task.wait(0.45)
+                        stMid = fetchPlayerStatsSafe(true)
+                        lastMid = (stMid and stMid.ToyTimes and tonumber(stMid.ToyTimes[toyName])) or lastMid
+                    end
+
+                    if stMid then stats = stMid end
+                    if lastMid > lastBefore or (workspace:GetServerTimeNow() - lastMid) < cdSec then
+                        bm.used = bm.used + 1
+                        bm.retryAt[toyName] = nil
+                        anyUsed = true
+                        if item.dropsTokens then
+                            State.BeesmasStatus = "🎁 Zbieram tokeny: " .. toyName
+                            State.Status = "🎁 " .. toyName .. ": zbieram tokeny (10s)..."
+                            bm.collectNear(padPos, 10.0)
+                        else
+                            task.wait(0.35)
+                        end
+                        State.BeesmasStatus = string.format("✅ %s (#%d)", toyName, bm.used)
+                    else
+                        bm.retryAt[toyName] = os.clock() + 180.0
+                        State.BeesmasStatus = "⏳ Zablokowane: " .. toyName
+                    end
+                end
+            else
+                bm.retryAt[toyName] = os.clock() + 180.0
+            end
+        end
+    end)
+
+    if not okRun then
+        warn("[BSS Beesmas err]:", errRun)
+    end
+
+    setCharNoclip(false)
+    setCollectorActive(false)
+    State.SelectedField = prevField
+    BusyWithQuestAction = false
+    bm.busy = false
+    State._sprinkler.lastField = nil
+    return anyUsed
+end
+
+-- ============================================================================
 -- AUTO SPECIAL SPROUT SUMMONER (LEGENDARY SPROUT — PRIORITY 4B, NO CONFLICTS)
 -- ============================================================================
 State._specSprout.findToy = function()
@@ -5611,10 +5872,22 @@ task.spawn(function()
                 or (State._bloom.busy and State._bloom.sweepUntil > 0)
                 or State._sprinkler.busy
                 or State._memory.busy
+                or State._beesmas.busy
                 or BusyWithPlanter
-            if State.ForceConvert or (isFarmingActive() and not importantEventBusy and State.AutoConvert and cap > 0 and pol >= cap * 0.99) then
+            if State.ForceConvert then
                 convertAtHive()
                 return
+            elseif isFarmingActive() and not importantEventBusy and State.AutoConvert and cap > 0 and pol >= cap * 0.99 then
+                State.Status = "⏳ Plecak pełny — sprawdzam za 1.5s..."
+                local waitEnd = os.clock() + 1.5
+                while Active and State.AutoConvert and not State.ForceConvert and os.clock() < waitEnd do
+                    task.wait(0.1)
+                end
+                local pol2, cap2 = getCoreStats()
+                if State.ForceConvert or (Active and State.AutoConvert and cap2 > 0 and pol2 >= cap2 * 0.99) then
+                    convertAtHive()
+                    return
+                end
             end
 
             -- Priority 2: Auto Planters (runs sequentially; yields immediately to Rogue Vicious Bee; 10s scan throttle for mobile)
@@ -5673,15 +5946,21 @@ task.spawn(function()
                     end
                     local particles = workspace:FindFirstChild("Particles")
                     if particles then
-                        local wts = particles:FindFirstChild("WTs") or particles
-                        for _, obj in ipairs(wts:GetChildren()) do
-                            if obj.Name == "WaitingThorn" or obj.Name:lower():find("waitingthorn", 1, true) then
+                        for _, obj in ipairs(particles:GetDescendants()) do
+                            local lowNm = obj.Name:lower()
+                            local isWtsChild = (obj.Parent and obj.Parent.Name == "WTs" and (obj:IsA("BasePart") or obj:IsA("Model")))
+                            if obj.Name == "WaitingThorn" or lowNm:find("waitingthorn", 1, true) or isWtsChild then
                                 local pos = nil
                                 if obj:IsA("BasePart") then
                                     pos = obj.Position
                                 elseif obj:IsA("Model") then
-                                    local pp = obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart")
-                                    if pp then pos = pp.Position end
+                                    local pp = obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)
+                                    if pp then
+                                        pos = pp.Position
+                                    else
+                                        local okPv, pv = pcall(function() return obj:GetPivot() end)
+                                        if okPv and pv then pos = pv.Position end
+                                    end
                                 end
                                 if pos then
                                     local fName = getClosestFieldToPos(pos)
@@ -5821,68 +6100,84 @@ task.spawn(function()
                             if v.model:IsA("BasePart") then
                                 standPos = v.model.Position
                             elseif v.model:IsA("Model") then
-                                local pp = v.model.PrimaryPart or v.model:FindFirstChildWhichIsA("BasePart")
+                                local pp = v.model.PrimaryPart or v.model:FindFirstChildWhichIsA("BasePart", true)
                                 if pp then standPos = pp.Position end
                             end
                             v.targetPos = standPos
                         end
-                        local touchY = math.clamp(standPos.Y + 2.2, standY - 3.0, standY + 1.5)
-                        local exactTarget = Vector3.new(standPos.X, touchY, standPos.Z)
+                        local touchY = math.clamp(standPos.Y + 1.5, standY - 2.5, standY + 2.5)
                         local dist = (Vector2.new(root.Position.X - standPos.X, root.Position.Z - standPos.Z)).Magnitude
                         State.ViciousStatus = "⚔️ Wchodzę w kolec: " .. tostring(v.field)
-                        if dist > 4.5 then
-                            glideToPos(exactTarget, 145, function() return not State.AutoVicious or BusyWithPlanter or BusyWithQuestAction end)
-                        else
-                            -- Step directly INTO the protruding WaitingThorn so Rogue Vicious Bee wakes up immediately
-                            local wakeEnd = os.clock() + 1.6
-                            local prevT = os.clock()
-                            setCharNoclip(false)
-                            State._setPlatformStand(hum, false)
-                            while Active and State.AutoVicious and not BusyWithPlanter and not BusyWithQuestAction and os.clock() < wakeEnd do
-                                if v.model and not v.model.Parent then break end
-                                local monstersCheck = workspace:FindFirstChild("Monsters")
-                                local spawnedNow = false
-                                if monstersCheck then
-                                    for _, mc in ipairs(monstersCheck:GetChildren()) do
-                                        if mc:IsA("Model") then
-                                            local mtc = mc:FindFirstChild("MonsterType")
-                                            local lowc = (mtc and tostring(mtc.Value) or mc.Name):lower()
-                                            if lowc:find("vicious", 1, true) then
-                                                spawnedNow = true
-                                                break
+                        if dist > 14.0 then
+                            glideToPos(Vector3.new(standPos.X, standY - 3.2, standPos.Z), 145, function()
+                                return not State.AutoVicious or BusyWithPlanter or BusyWithQuestAction
+                            end)
+                        end
+                        -- Walk/step directly INTO the protruding WaitingThorn center so Rogue Vicious Bee spawns immediately
+                        local wakeStart = os.clock()
+                        local wakeEnd = wakeStart + 2.4
+                        local prevT = wakeStart
+                        setCharNoclip(false)
+                        State._setPlatformStand(hum, false)
+                        while Active and State.AutoVicious and not BusyWithPlanter and not BusyWithQuestAction and os.clock() < wakeEnd do
+                            if v.model and not v.model.Parent then break end
+                            local monstersCheck = workspace:FindFirstChild("Monsters")
+                            local spawnedNow = false
+                            if monstersCheck then
+                                for _, mc in ipairs(monstersCheck:GetChildren()) do
+                                    if mc:IsA("Model") then
+                                        local mtc = mc:FindFirstChild("MonsterType")
+                                        local lowc = (mtc and tostring(mtc.Value) or mc.Name):lower()
+                                        if lowc:find("vicious", 1, true) then
+                                            spawnedNow = true
+                                            break
+                                        end
+                                    end
+                                end
+                            end
+                            if spawnedNow then break end
+                            root, hum = getCharParts()
+                            if not (root and hum and hum.Health > 0) then break end
+                            local liveThorn = v.model
+                            if liveThorn and liveThorn.Parent then
+                                if liveThorn:IsA("BasePart") then
+                                    standPos = liveThorn.Position
+                                    if type(firetouchinterest) == "function" then
+                                        pcall(firetouchinterest, root, liveThorn, 0)
+                                        pcall(firetouchinterest, root, liveThorn, 1)
+                                    end
+                                elseif liveThorn:IsA("Model") then
+                                    local pp = liveThorn.PrimaryPart or liveThorn:FindFirstChildWhichIsA("BasePart", true)
+                                    if pp then standPos = pp.Position end
+                                    if type(firetouchinterest) == "function" then
+                                        for _, sub in ipairs(liveThorn:GetDescendants()) do
+                                            if sub:IsA("BasePart") then
+                                                pcall(firetouchinterest, root, sub, 0)
+                                                pcall(firetouchinterest, root, sub, 1)
                                             end
                                         end
                                     end
                                 end
-                                if spawnedNow then break end
-                                root, hum = getCharParts()
-                                if not (root and hum and hum.Health > 0) then break end
-                                local liveThorn = v.model
-                                if liveThorn and liveThorn.Parent then
-                                    if liveThorn:IsA("BasePart") then
-                                        standPos = liveThorn.Position
-                                    elseif liveThorn:IsA("Model") then
-                                        local pp = liveThorn.PrimaryPart or liveThorn:FindFirstChildWhichIsA("BasePart")
-                                        if pp then standPos = pp.Position; liveThorn = pp end
-                                    end
-                                    if type(firetouchinterest) == "function" and liveThorn:IsA("BasePart") then
-                                        pcall(firetouchinterest, root, liveThorn, 0)
-                                        pcall(firetouchinterest, root, liveThorn, 1)
-                                    end
-                                end
-                                local now = os.clock()
-                                local dt = math.min(now - prevT, 0.033)
-                                prevT = now
-                                local nudge = math.sin(now * 8.0) * 1.6
-                                local targetPt = Vector3.new(standPos.X + nudge, touchY, standPos.Z + math.cos(now * 8.0) * 1.6)
-                                local dVec = Vector3.new(targetPt.X - root.Position.X, targetPt.Y - root.Position.Y, targetPt.Z - root.Position.Z)
-                                local step = math.min(dVec.Magnitude, math.min(60 * dt, 2.5))
-                                local nextPt = (dVec.Magnitude > 0.15) and (root.Position + dVec.Unit * step) or targetPt
-                                State._stepTo(root, hum, nextPt, standPos, 3.0)
-                                RunService.Heartbeat:Wait()
+                                touchY = math.clamp(standPos.Y + 1.5, standY - 2.5, standY + 2.5)
                             end
-                            State._setWalkAnim(hum, false)
+                            local now = os.clock()
+                            local dt = math.min(now - prevT, 0.033)
+                            prevT = now
+                            local elapsed = now - wakeStart
+                            local offX, offZ = 0, 0
+                            if elapsed > 0.7 then
+                                offX = math.sin(now * 9.0) * 0.9
+                                offZ = math.cos(now * 9.0) * 0.9
+                            end
+                            local targetPt = Vector3.new(standPos.X + offX, touchY, standPos.Z + offZ)
+                            local dVec = Vector3.new(targetPt.X - root.Position.X, targetPt.Y - root.Position.Y, targetPt.Z - root.Position.Z)
+                            local step = math.min(dVec.Magnitude, math.min(120 * dt, 4.2))
+                            local nextPt = (dVec.Magnitude > 0.15) and (root.Position + dVec.Unit * step) or targetPt
+                            State._stepTo(root, hum, nextPt, standPos, 4.2)
+                            pcall(function() hum:MoveTo(standPos) end)
+                            RunService.Heartbeat:Wait()
                         end
+                        State._setWalkAnim(hum, false)
                         return
                     end
 
@@ -6444,6 +6739,25 @@ task.spawn(function()
                 State.MemoryStatus = "Memory: OFF"
             end
 
+            -- Priority 5D: Auto Beesmas (claims unlocked & checked Beesmas toys + 10s token sweep when dropsTokens)
+            if State.AutoBeesmas and not State.Converting and not State.ForceConvert and not BusyWithQuestAction and not BusyWithPlanter and not BusyWithSprout and not PuffState.busy and not State._meteor.busy and not State._firefly.busy and not State._vicious.busy and not State._bloom.busy and not State._booster.busy and not State._memory.busy and not State._beesmas.busy then
+                if (os.clock() - State._beesmas.lastScanAt) >= 6.0 then
+                    State._beesmas.lastScanAt = os.clock()
+                    local stBm = fetchPlayerStatsSafe(false)
+                    local rBm, bmCd, bmSel = State._beesmas.getReadyAndMinCd(stBm)
+                    if bmSel == 0 then
+                        State.BeesmasStatus = "Brak zaznaczonych"
+                    elseif #rBm > 0 then
+                        State._beesmas.run()
+                        return
+                    else
+                        State.BeesmasStatus = string.format("CD: %s (#%d)", State._booster.formatCd(bmCd), State._beesmas.used)
+                    end
+                end
+            elseif not State.AutoBeesmas then
+                State.BeesmasStatus = "Beesmas: OFF"
+            end
+
             -- Priority 5: Auto Quest (ignores manual AutoFarm when ON)
             if State.AutoQuest then
                 local bear = State.SelectedQuestBear or "Black Bear"
@@ -6625,6 +6939,7 @@ task.spawn(function()
             State._sprinkler.busy = false
             State._booster.busy = false
             State._memory.busy = false
+            State._beesmas.busy = false
             State._specSprout.busy = false
             State._bloom.busy = false
             GuiBusy = false
@@ -7429,29 +7744,29 @@ do
     State._ui.meteorBtn = meteorBtn
     State._ui.meteorLbl = meteorLbl
 
-    local ovCard = State._ui.makeCard(wp, "⚡ BOOSTER, ✨ FIREFLIES, ⚔️ VICIOUS & SESJA", UDim2.new(0, 0, 0, 256), UDim2.new(1, 0, 0, 128), 3)
-    local bsDrawerBtn = makeBtn(ovCard, "⚡ Tryb: Wszystkie Boostery  ▼", UDim2.new(0, 0, 0, 22), UDim2.new(0, 146, 0, 24), Theme.BtnBase)
+    local ovCard = State._ui.makeCard(wp, "⚡ BOOSTER, ✨ FIREFLIES, ⚔️ VICIOUS, 🧠 MEMORY & 🎄 BEESMAS", UDim2.new(0, 0, 0, 256), UDim2.new(1, 0, 0, 128), 3)
+    local bsDrawerBtn = makeBtn(ovCard, "⚡ Tryb: Wszystkie Boostery  ▼", UDim2.new(0, 0, 0, 22), UDim2.new(0, 120, 0, 24), Theme.BtnBase)
     bsDrawerBtn.TextSize = 8
     bsDrawerBtn.TextXAlignment = Enum.TextXAlignment.Left
     Instance.new("UIPadding", bsDrawerBtn).PaddingLeft = UDim.new(0, 6)
-    local bsBtn = makeBtn(ovCard, "⚡ BOOSTER: ON", UDim2.new(0, 0, 0, 50), UDim2.new(0, 146, 0, 26), Theme.StatusMintDark)
-    bsBtn.TextSize = 9
-    local bsLbl = State._ui.makeStatusBox(ovCard, State.BoosterStatus, UDim2.new(0, 0, 0, 80), UDim2.new(0, 146, 0, 22), Theme.StatusAmber)
+    local bsBtn = makeBtn(ovCard, "⚡ BOOSTER: ON", UDim2.new(0, 0, 0, 50), UDim2.new(0, 120, 0, 26), Theme.StatusMintDark)
+    bsBtn.TextSize = 8
+    local bsLbl = State._ui.makeStatusBox(ovCard, State.BoosterStatus, UDim2.new(0, 0, 0, 80), UDim2.new(0, 120, 0, 22), Theme.StatusAmber)
     bsLbl.TextSize = 8
     State._ui.boosterDrawerBtn = bsDrawerBtn
     State._ui.boosterBtn = bsBtn
     State._ui.boosterLbl = bsLbl
 
-    local ffBtn = makeBtn(ovCard, "✨ FIREFLIES: OFF", UDim2.new(0, 154, 0, 22), UDim2.new(0, 114, 0, 36), Theme.BtnBase)
+    local ffBtn = makeBtn(ovCard, "✨ FIREFLIES: OFF", UDim2.new(0, 126, 0, 22), UDim2.new(0, 92, 0, 36), Theme.BtnBase)
     ffBtn.TextSize = 8
-    local ffLbl = State._ui.makeStatusBox(ovCard, State.FireflyStatus, UDim2.new(0, 154, 0, 62), UDim2.new(0, 114, 0, 40), Theme.StatusAmber)
+    local ffLbl = State._ui.makeStatusBox(ovCard, State.FireflyStatus, UDim2.new(0, 126, 0, 62), UDim2.new(0, 92, 0, 40), Theme.StatusAmber)
     ffLbl.TextSize = 8
     State._ui.fireflyBtn = ffBtn
     State._ui.fireflyLbl = ffLbl
 
-    local vicBtn = makeBtn(ovCard, "⚔️ VICIOUS: OFF", UDim2.new(0, 276, 0, 22), UDim2.new(0, 114, 0, 36), Theme.BtnBase)
+    local vicBtn = makeBtn(ovCard, "⚔️ VICIOUS: OFF", UDim2.new(0, 224, 0, 22), UDim2.new(0, 92, 0, 36), Theme.BtnBase)
     vicBtn.TextSize = 8
-    local vicLbl = State._ui.makeStatusBox(ovCard, State.ViciousStatus, UDim2.new(0, 276, 0, 62), UDim2.new(0, 114, 0, 40), Theme.StatusRose)
+    local vicLbl = State._ui.makeStatusBox(ovCard, State.ViciousStatus, UDim2.new(0, 224, 0, 62), UDim2.new(0, 92, 0, 40), Theme.StatusRose)
     vicLbl.TextSize = 8
     State._ui.viciousBtn = vicBtn
     State._ui.viciousLbl = vicLbl
@@ -7497,14 +7812,26 @@ do
         vl.Parent = box
         return vl
     end
-    local memBtn = makeBtn(ovCard, "🧠 MEMORY: ON", UDim2.new(0, 398, 0, 22), UDim2.new(0, 144, 0, 36), Theme.StatusMintDark)
+    local memBtn = makeBtn(ovCard, "🧠 MEMORY: ON", UDim2.new(0, 322, 0, 22), UDim2.new(0, 108, 0, 36), Theme.StatusMintDark)
     memBtn.TextSize = 8
-    local memLbl = State._ui.makeStatusBox(ovCard, State.MemoryStatus, UDim2.new(0, 398, 0, 62), UDim2.new(0, 144, 0, 40), Theme.StatusMint)
+    local memLbl = State._ui.makeStatusBox(ovCard, State.MemoryStatus, UDim2.new(0, 322, 0, 62), UDim2.new(0, 108, 0, 40), Theme.StatusMint)
     memLbl.TextSize = 8
     State._ui.memBtn = memBtn
     State._ui.memLbl = memLbl
 
-    State._ui.wWatchLbl   = makeMiniTile(548, 64, "🛡️ WATCH",     Theme.CardStroke)
+    local bmDrawerBtn = makeBtn(ovCard, "🎄 Lista (9/9)  ▼", UDim2.new(0, 436, 0, 22), UDim2.new(0, 120, 0, 24), Theme.BtnBase)
+    bmDrawerBtn.TextSize = 8
+    bmDrawerBtn.TextXAlignment = Enum.TextXAlignment.Left
+    Instance.new("UIPadding", bmDrawerBtn).PaddingLeft = UDim.new(0, 6)
+    local bmBtn = makeBtn(ovCard, "🎄 BEESMAS: OFF", UDim2.new(0, 436, 0, 50), UDim2.new(0, 120, 0, 26), Theme.BtnBase)
+    bmBtn.TextSize = 8
+    local bmLbl = State._ui.makeStatusBox(ovCard, State.BeesmasStatus, UDim2.new(0, 436, 0, 80), UDim2.new(0, 120, 0, 22), Theme.StatusMint)
+    bmLbl.TextSize = 8
+    State._ui.beesmasDrawerBtn = bmDrawerBtn
+    State._ui.beesmasBtn = bmBtn
+    State._ui.beesmasLbl = bmLbl
+
+    State._ui.wWatchLbl   = makeMiniTile(562, 50, "🛡️ WATCH",     Theme.CardStroke)
 
     State._bloomUI = {
         drawerBtn = bDrawerBtn,
@@ -7643,6 +7970,40 @@ do
     end
     State._ui.boosterDrawerFrame = bsDrawer
     State._ui.boosterOptBtns = opts
+end
+
+do
+    local bmDrawer = Instance.new("ScrollingFrame")
+    bmDrawer.Size = UDim2.new(0, 290, 0, 210)
+    bmDrawer.Position = UDim2.new(0, 360, 0, 124)
+    bmDrawer.BackgroundColor3 = Theme.GlassDrawer
+    bmDrawer.BackgroundTransparency = Theme.DrawerTrans
+    bmDrawer.BorderSizePixel = 0
+    bmDrawer.ScrollBarThickness = 5
+    bmDrawer.ScrollBarImageColor3 = Theme.StatusMint
+    bmDrawer.CanvasSize = UDim2.new(0, 0, 0, #State._beesmas.items * 28 + 10)
+    bmDrawer.Visible = false
+    bmDrawer.Active = true
+    bmDrawer.ZIndex = 48
+    bmDrawer.Parent = Main
+    Instance.new("UICorner", bmDrawer).CornerRadius = UDim.new(0, Theme.RadiusCard)
+    local bms = Instance.new("UIStroke", bmDrawer)
+    bms.Color = Theme.CardStroke
+    bms.Thickness = 1.2
+    bms.Transparency = 0.45
+
+    local bmOpts = {}
+    for i, item in ipairs(State._beesmas.items) do
+        local tag = item.dropsTokens and " [10s]" or ""
+        local ob = makeBtn(bmDrawer, "  ☑ " .. item.label .. tag,
+            UDim2.new(0, 8, 0, 6 + (i - 1) * 28), UDim2.new(1, -20, 0, 24), Theme.BtnBase)
+        ob.TextSize = 9
+        ob.TextXAlignment = Enum.TextXAlignment.Left
+        ob.ZIndex = 49
+        bmOpts[item.name] = { btn = ob, label = item.label .. tag }
+    end
+    State._ui.beesmasDrawerFrame = bmDrawer
+    State._ui.beesmasOptBtns = bmOpts
 end
 
 -- PERFORMANCE PAGE: Glassmorphic Bento Grid
@@ -7889,6 +8250,25 @@ local function refreshUI()
     if State._ui.fireflyLbl then State._ui.fireflyLbl.Text = State.FireflyStatus end
     if State._ui.viciousLbl then State._ui.viciousLbl.Text = State.ViciousStatus end
     if State._ui.memLbl then State._ui.memLbl.Text = State.MemoryStatus end
+    if State._ui.beesmasLbl then State._ui.beesmasLbl.Text = State.BeesmasStatus end
+    if State._ui.beesmasDrawerBtn then
+        local bmSelCnt = 0
+        for _, it in ipairs(State._beesmas.items) do
+            if State.BeesmasSelected[it.name] then bmSelCnt = bmSelCnt + 1 end
+        end
+        State._ui.beesmasDrawerBtn.Text = string.format("🎄 Lista (%d/%d)  %s", bmSelCnt, #State._beesmas.items, State.BeesmasDrawerOpen and "▲" or "▼")
+    end
+    if State._ui.beesmasDrawerFrame then
+        State._ui.beesmasDrawerFrame.Visible = State.BeesmasDrawerOpen
+        for name, info in pairs(State._ui.beesmasOptBtns or {}) do
+            local sel = (State.BeesmasSelected[name] == true)
+            info.btn.Text = string.format(" %s %s", sel and "☑" or "☐", info.label)
+            State._ui.setBtnTheme(info.btn, sel and "on" or "off",
+                sel and Theme.StatusMintDark or Theme.BtnBase,
+                sel and Color3.fromRGB(30, 74, 62) or Theme.BtnHover,
+                Theme.CardStroke, sel and 0.30 or 0.78)
+        end
+    end
     if State._ui.boosterLbl then State._ui.boosterLbl.Text = State.BoosterStatus end
     if State._ui.boosterDrawerBtn then
         State._ui.boosterDrawerBtn.Text = string.format("⚡ %s  %s", State.SelectedBooster, State.BoosterDrawerOpen and "▲" or "▼")
@@ -7995,6 +8375,9 @@ local function refreshUI()
     if State._ui.memBtn then
         syncPill(State._ui.memBtn, State.AutoMemoryMatch, "🧠 MEMORY: ON", "🧠 MEMORY: OFF", Theme.StatusMintDark, Theme.StatusMint)
     end
+    if State._ui.beesmasBtn then
+        syncPill(State._ui.beesmasBtn, State.AutoBeesmas, "🎄 BEESMAS: ON", "🎄 BEESMAS: OFF", Theme.StatusMintDark, Theme.StatusMint)
+    end
     if State._ui.boosterBtn then
         syncPill(State._ui.boosterBtn, State.AutoBooster, "⚡ BOOSTER: ON", "⚡ BOOSTER: OFF", Theme.StatusMintDark, Theme.StatusMint)
     end
@@ -8027,6 +8410,7 @@ local function shutdownAll()
     State.AutoVicious = false
     State.AutoBooster = false
     State.AutoMemoryMatch = false
+    State.AutoBeesmas = false
     State.AutoBloom = false
     State.BloomsOnField = false
     State.SpeedHaste = false
@@ -8384,6 +8768,7 @@ if State._ui.boosterDrawerBtn then
             State.DrawerOpen = false
             State.BearDrawerOpen = false
             State.BloomDrawerOpen = false
+            State.BeesmasDrawerOpen = false
         end
         refreshUI()
     end)
@@ -8410,6 +8795,44 @@ if State._ui.boosterBtn then
             State.BoosterStatus = "Booster: OFF"
         else
             State.BoosterStatus = "Booster: Skanuję..."
+        end
+        saveConfig(true)
+        refreshUI()
+    end)
+end
+
+if State._ui.beesmasDrawerBtn then
+    State._ui.beesmasDrawerBtn.MouseButton1Click:Connect(function()
+        State.BeesmasDrawerOpen = not State.BeesmasDrawerOpen
+        if State.BeesmasDrawerOpen then
+            State.DrawerOpen = false
+            State.BearDrawerOpen = false
+            State.BloomDrawerOpen = false
+            State.BoosterDrawerOpen = false
+        end
+        refreshUI()
+    end)
+    for name, info in pairs(State._ui.beesmasOptBtns or {}) do
+        info.btn.MouseButton1Click:Connect(function()
+            State.BeesmasSelected[name] = not (State.BeesmasSelected[name] == true)
+            State._beesmas.lastScanAt = 0
+            State._beesmas.retryAt[name] = nil
+            saveConfig(true)
+            refreshUI()
+        end)
+    end
+end
+
+if State._ui.beesmasBtn then
+    State._ui.beesmasBtn.MouseButton1Click:Connect(function()
+        State.AutoBeesmas = not State.AutoBeesmas
+        State._beesmas.lastScanAt = 0
+        table.clear(State._beesmas.retryAt)
+        if not State.AutoBeesmas then
+            State._beesmas.busy = false
+            State.BeesmasStatus = "Beesmas: OFF"
+        else
+            State.BeesmasStatus = "Beesmas: Skanuję..."
         end
         saveConfig(true)
         refreshUI()
@@ -8605,6 +9028,7 @@ State._watchdog.recover = function()
     State.AutoVicious = false
     State.AutoBooster = false
     State.AutoMemoryMatch = false
+    State.AutoBeesmas = false
     State.AutoBloom = false
     State.BloomsOnField = false
     State.AutoAttach = false
