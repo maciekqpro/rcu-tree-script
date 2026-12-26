@@ -245,14 +245,16 @@ State._beesmas = {
     retryAt = {},
     items = {
         { name = "Stockings",         label = "Skarpety (Brown Bear)",       dropsTokens = true },
-        { name = "Honey Wreath",      label = "Wieniec (Honey Bee)",         dropsTokens = true },
+        { name = "Honey Wreath",      label = "Wieniec (Black / Honey Bee)", dropsTokens = true },
         { name = "Samovar",           label = "Samowar (Dapper Bear)",       dropsTokens = true },
         { name = "Honeyday Candles",  label = "Świece (Riley Bee)",          dropsTokens = true },
         { name = "Beesmas Feast",     label = "Uczta (Polar Bear)",          dropsTokens = true },
         { name = "Onett's Lid Art",   label = "Lid Art (Onett)",             dropsTokens = true },
         { name = "Robo Party",        label = "Robo Party (Robo Bear)",      dropsTokens = true },
+        { name = "Gummy Beacon",      label = "Gummy Beacon (Gummy Bear)",   dropsTokens = true },
         { name = "Gingerbread House", label = "Piernikowy Dom (Mother Bear)",dropsTokens = false },
         { name = "Snow Machine",      label = "Maszyna Śnieżna (Bucko Bee)", dropsTokens = false },
+        { name = "Nectar Condenser",  label = "Nectar Condenser",            dropsTokens = false },
     },
 }
 State.BeesmasSelected = {}
