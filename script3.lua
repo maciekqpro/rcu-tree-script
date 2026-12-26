@@ -1041,34 +1041,48 @@ local function dashToFieldToken(tok, fieldPos, fieldSize)
     local root, hum = getCharParts()
     if not (root and hum and hum.Health > 0) then return end
 
-    local speed = 148
+    local speed = 152
     local prevT = os.clock()
     local endT = prevT + 1.2
+    local chainEnd = prevT + 2.0
+    local chained = 0
     local zones = getActiveDangerZones()
     local lastZoneScan = prevT
     local touched = false
 
     while Active and (isFarmingActive() or BusyWithPlanter) and not State.ForceConvert and os.clock() < endT do
-        if not tok.Parent or tok.Transparency >= 0.88 then touched = true; break end
-        local tp = tok.Position
-        if not isInsideField(tp, fieldPos, fieldSize, 0.50) then break end
-
         local now = os.clock()
         if (now - lastZoneScan) >= 0.12 then
             lastZoneScan = now
             zones = getActiveDangerZones()
         end
-        if isPosNearDanger(tp, zones) then
-            RecentlyTouchedTokens[tok] = now
-            touched = true
-            break
-        end
+
+        root, hum = getCharParts()
+        if not (root and hum and hum.Health > 0) then break end
 
         local pol, cap = getCoreStats()
         if not BusyWithPlanter and State.AutoConvert and cap > 0 and pol >= cap * 0.99 then break end
 
-        root, hum = getCharParts()
-        if not (root and hum and hum.Health > 0) then break end
+        local tp = (tok and tok.Parent and tok.Transparency < 0.88) and tok.Position or nil
+        if not tp or not isInsideField(tp, fieldPos, fieldSize, 0.50) or isPosNearDanger(tp, zones) then
+            if tp and isPosNearDanger(tp, zones) then
+                RecentlyTouchedTokens[tok] = now
+            end
+            if chained < 18 and now < chainEnd then
+                local nextTok = select(1, findNearestFieldToken(fieldPos, fieldSize, root.Position, zones))
+                if nextTok and nextTok ~= tok then
+                    tok = nextTok
+                    endT = now + 1.2
+                    tp = tok.Position
+                else
+                    touched = true
+                    break
+                end
+            else
+                touched = true
+                break
+            end
+        end
 
         local standY = getFieldStandY(fieldPos, fieldSize)
         local cur = root.Position
@@ -1077,24 +1091,38 @@ local function dashToFieldToken(tok, fieldPos, fieldSize)
         local dest = Vector3.new(tp.X, tokY, tp.Z)
         if flatDist <= 3.2 then
             State._tokPrio.collectTouch(root, hum, tok, dest)
-            touched = true
-            break
+            chained = chained + 1
+            local switched = false
+            if chained < 18 and now < chainEnd then
+                local nextTok = select(1, findNearestFieldToken(fieldPos, fieldSize, dest, zones))
+                if nextTok and nextTok ~= tok then
+                    tok = nextTok
+                    endT = now + 1.2
+                    prevT = now
+                    switched = true
+                    RunService.Heartbeat:Wait()
+                end
+            end
+            if not switched then
+                touched = true
+                break
+            end
+        else
+            local dt = math.min(now - prevT, 0.033)
+            prevT = now
+
+            local diff = dest - cur
+            local step = math.min(speed * dt, 4.9)
+            local nextPos = (diff.Magnitude <= step) and dest or (cur + diff.Unit * step)
+            nextPos = Vector3.new(
+                math.clamp(nextPos.X, fieldPos.X - fieldSize.X * 0.49, fieldPos.X + fieldSize.X * 0.49),
+                tokY,
+                math.clamp(nextPos.Z, fieldPos.Z - fieldSize.Z * 0.49, fieldPos.Z + fieldSize.Z * 0.49)
+            )
+            nextPos = pushPosSafeFromDanger(nextPos, fieldPos, fieldSize, zones)
+            State._stepTo(root, hum, nextPos, dest, 4.9)
+            RunService.Heartbeat:Wait()
         end
-
-        local dt = math.min(now - prevT, 0.033)
-        prevT = now
-
-        local diff = dest - cur
-        local step = math.min(speed * dt, 4.8)
-        local nextPos = (diff.Magnitude <= step) and dest or (cur + diff.Unit * step)
-        nextPos = Vector3.new(
-            math.clamp(nextPos.X, fieldPos.X - fieldSize.X * 0.49, fieldPos.X + fieldSize.X * 0.49),
-            tokY,
-            math.clamp(nextPos.Z, fieldPos.Z - fieldSize.Z * 0.49, fieldPos.Z + fieldSize.Z * 0.49)
-        )
-        nextPos = pushPosSafeFromDanger(nextPos, fieldPos, fieldSize, zones)
-        State._stepTo(root, hum, nextPos, dest, 4.8)
-        RunService.Heartbeat:Wait()
     end
 
     State._setWalkAnim(hum, false)
@@ -1147,52 +1175,81 @@ local function dashToAnyToken(tok)
     local root, hum = getCharParts()
     if not (root and hum and hum.Health > 0) then return end
 
-    local speed = 148
+    local speed = 152
     local prevT = os.clock()
     local endT = prevT + 1.2
+    local chainEnd = prevT + 2.0
+    local chained = 0
     local zones = getActiveDangerZones()
     local lastZoneScan = prevT
     local touched = false
 
     while Active and (State.AllTokens or isFarmingActive()) and not State.ForceConvert and not BusyWithQuestAction and os.clock() < endT do
-        if not tok.Parent or tok.Transparency >= 0.88 then touched = true; break end
-        local tp = tok.Position
-
         local now = os.clock()
         if (now - lastZoneScan) >= 0.12 then
             lastZoneScan = now
             zones = getActiveDangerZones()
         end
-        if isPosNearDanger(tp, zones) then
-            RecentlyTouchedTokens[tok] = now
-            touched = true
-            break
-        end
+
+        root, hum = getCharParts()
+        if not (root and hum and hum.Health > 0) then break end
 
         local pol, cap = getCoreStats()
         if isFarmingActive() and State.AutoConvert and cap > 0 and pol >= cap * 0.99 then break end
 
-        root, hum = getCharParts()
-        if not (root and hum and hum.Health > 0) then break end
+        local tp = (tok and tok.Parent and tok.Transparency < 0.88) and tok.Position or nil
+        if not tp or isPosNearDanger(tp, zones) then
+            if tp and isPosNearDanger(tp, zones) then
+                RecentlyTouchedTokens[tok] = now
+            end
+            if chained < 15 and now < chainEnd then
+                local nextTok = select(1, findNearestAnyToken(root.Position, 150, zones))
+                if nextTok and nextTok ~= tok then
+                    tok = nextTok
+                    endT = now + 1.2
+                    tp = tok.Position
+                else
+                    touched = true
+                    break
+                end
+            else
+                touched = true
+                break
+            end
+        end
 
         local dest = Vector3.new(tp.X, tp.Y + 1.8, tp.Z)
         local cur = root.Position
         local flatDist = math.sqrt((dest.X - cur.X)^2 + (dest.Z - cur.Z)^2)
         if flatDist <= 3.2 then
             State._tokPrio.collectTouch(root, hum, tok, dest)
-            touched = true
-            break
+            chained = chained + 1
+            local switched = false
+            if chained < 15 and now < chainEnd then
+                local nextTok = select(1, findNearestAnyToken(dest, 150, zones))
+                if nextTok and nextTok ~= tok then
+                    tok = nextTok
+                    endT = now + 1.2
+                    prevT = now
+                    switched = true
+                    RunService.Heartbeat:Wait()
+                end
+            end
+            if not switched then
+                touched = true
+                break
+            end
+        else
+            local dt = math.min(now - prevT, 0.033)
+            prevT = now
+
+            local diff = dest - cur
+            local step = math.min(speed * dt, 4.9)
+            local nextPos = (diff.Magnitude <= step) and dest or (cur + diff.Unit * step)
+            nextPos = pushPosSafeFromDanger(nextPos, nil, nil, zones)
+            State._stepTo(root, hum, nextPos, dest, 4.9)
+            RunService.Heartbeat:Wait()
         end
-
-        local dt = math.min(now - prevT, 0.033)
-        prevT = now
-
-        local diff = dest - cur
-        local step = math.min(speed * dt, 4.8)
-        local nextPos = (diff.Magnitude <= step) and dest or (cur + diff.Unit * step)
-        nextPos = pushPosSafeFromDanger(nextPos, nil, nil, zones)
-        State._stepTo(root, hum, nextPos, dest, 4.8)
-        RunService.Heartbeat:Wait()
     end
 
     State._setWalkAnim(hum, false)
