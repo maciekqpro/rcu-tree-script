@@ -359,36 +359,20 @@ State._tokPrio.touchOnce = function(root, tok)
         pcall(firetouchinterest, torso, tok, 1)
     end
 end
--- Brief dwell (up to ~0.10s = 2 server replication ticks) so server registers pickup even with lag/desync
-State._tokPrio.collectTouch = function(root, hum, tok, dest, maxDwell)
+-- Instant fly-through touch (zero dwell/freeze so bot chains tokens at full speed)
+State._tokPrio.collectTouch = function(root, hum, tok, dest, _maxDwell)
     if not (root and root.Parent and tok and tok.Parent) then return false end
-    State._stepTo(root, hum, dest, dest, 2.8)
+    State._stepTo(root, hum, dest, dest, 4.8)
     State._tokPrio.touchOnce(root, tok)
-    local dwellEnd = os.clock() + (maxDwell or 0.11)
-    local midFired = false
-    while Active and tok.Parent and tok.Transparency < 0.88 and os.clock() < dwellEnd do
-        if not (root and root.Parent and hum and hum.Health > 0) then break end
-        if (root.Position - dest).Magnitude > 0.45 then
-            State._stepTo(root, hum, dest, dest, 2.8)
-        else
-            zeroVel(root)
-        end
-        if not midFired and (dwellEnd - os.clock()) <= 0.055 then
-            midFired = true
-            State._tokPrio.touchOnce(root, tok)
-        end
-        RunService.Heartbeat:Wait()
-    end
-    local fails = State._tokPrio.fails
     if not tok.Parent or tok.Transparency >= 0.88 then
-        fails[tok] = nil
+        State._tokPrio.fails[tok] = nil
         RecentlyTouchedTokens[tok] = nil
         return true
     end
-    local f = (fails[tok] or 0) + 1
-    fails[tok] = f
-    -- Progressive backoff (0.40s -> 0.85s -> 2.9s) so lagging real tokens retry while ghost tokens get skipped
-    RecentlyTouchedTokens[tok] = os.clock() + ((f >= 3) and 2.5 or ((f == 2) and 0.45 or 0))
+    local f = (State._tokPrio.fails[tok] or 0) + 1
+    State._tokPrio.fails[tok] = f
+    -- Cooldown before retry (0.8s -> 1.3s -> 2.9s) so we immediately fly to the next token instead of hovering
+    RecentlyTouchedTokens[tok] = os.clock() + ((f >= 3) and 2.5 or ((f == 2) and 0.9 or 0.4))
     return false
 end
 State._bloomUI = {}
@@ -1057,9 +1041,9 @@ local function dashToFieldToken(tok, fieldPos, fieldSize)
     local root, hum = getCharParts()
     if not (root and hum and hum.Health > 0) then return end
 
-    local speed = 112
+    local speed = 148
     local prevT = os.clock()
-    local endT = prevT + 1.5
+    local endT = prevT + 1.2
     local zones = getActiveDangerZones()
     local lastZoneScan = prevT
     local touched = false
@@ -1089,10 +1073,10 @@ local function dashToFieldToken(tok, fieldPos, fieldSize)
         local standY = getFieldStandY(fieldPos, fieldSize)
         local cur = root.Position
         local flatDist = math.sqrt((tp.X - cur.X)^2 + (tp.Z - cur.Z)^2)
-        local tokY = (flatDist <= 4.5) and math.clamp(tp.Y + 0.6, standY - 1.5, standY + 4.5) or standY
+        local tokY = (flatDist <= 3.5) and math.clamp(tp.Y + 0.5, standY - 1.0, standY + 3.0) or standY
         local dest = Vector3.new(tp.X, tokY, tp.Z)
-        if flatDist <= 1.8 then
-            State._tokPrio.collectTouch(root, hum, tok, dest, 0.11)
+        if flatDist <= 3.2 then
+            State._tokPrio.collectTouch(root, hum, tok, dest)
             touched = true
             break
         end
@@ -1101,7 +1085,7 @@ local function dashToFieldToken(tok, fieldPos, fieldSize)
         prevT = now
 
         local diff = dest - cur
-        local step = math.min(speed * dt, 3.2)
+        local step = math.min(speed * dt, 4.8)
         local nextPos = (diff.Magnitude <= step) and dest or (cur + diff.Unit * step)
         nextPos = Vector3.new(
             math.clamp(nextPos.X, fieldPos.X - fieldSize.X * 0.49, fieldPos.X + fieldSize.X * 0.49),
@@ -1109,7 +1093,7 @@ local function dashToFieldToken(tok, fieldPos, fieldSize)
             math.clamp(nextPos.Z, fieldPos.Z - fieldSize.Z * 0.49, fieldPos.Z + fieldSize.Z * 0.49)
         )
         nextPos = pushPosSafeFromDanger(nextPos, fieldPos, fieldSize, zones)
-        State._stepTo(root, hum, nextPos, dest, 3.4)
+        State._stepTo(root, hum, nextPos, dest, 4.8)
         RunService.Heartbeat:Wait()
     end
 
@@ -1163,9 +1147,9 @@ local function dashToAnyToken(tok)
     local root, hum = getCharParts()
     if not (root and hum and hum.Health > 0) then return end
 
-    local speed = 112
+    local speed = 148
     local prevT = os.clock()
-    local endT = prevT + 1.5
+    local endT = prevT + 1.2
     local zones = getActiveDangerZones()
     local lastZoneScan = prevT
     local touched = false
@@ -1194,8 +1178,8 @@ local function dashToAnyToken(tok)
         local dest = Vector3.new(tp.X, tp.Y + 1.8, tp.Z)
         local cur = root.Position
         local flatDist = math.sqrt((dest.X - cur.X)^2 + (dest.Z - cur.Z)^2)
-        if flatDist <= 1.8 then
-            State._tokPrio.collectTouch(root, hum, tok, dest, 0.11)
+        if flatDist <= 3.2 then
+            State._tokPrio.collectTouch(root, hum, tok, dest)
             touched = true
             break
         end
@@ -1204,10 +1188,10 @@ local function dashToAnyToken(tok)
         prevT = now
 
         local diff = dest - cur
-        local step = math.min(speed * dt, 3.2)
+        local step = math.min(speed * dt, 4.8)
         local nextPos = (diff.Magnitude <= step) and dest or (cur + diff.Unit * step)
         nextPos = pushPosSafeFromDanger(nextPos, nil, nil, zones)
-        State._stepTo(root, hum, nextPos, dest, 3.4)
+        State._stepTo(root, hum, nextPos, dest, 4.8)
         RunService.Heartbeat:Wait()
     end
 
