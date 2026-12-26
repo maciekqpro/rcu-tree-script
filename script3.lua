@@ -385,10 +385,49 @@ State._tokPrio.touchOnce = function(root, tok)
         pcall(firetouchinterest, torso, tok, 1)
     end
 end
--- Instant fly-through touch (zero dwell/freeze so bot chains tokens at full speed)
+-- Server-synced movement: pure Humanoid:MoveTo on flat ground with safe boosted WalkSpeed (zero CFrame jitter/rollback!)
+State._tokPrio.stepMove = function(root, hum, nextPos, dest, speed)
+    if not (root and root.Parent and dest) then return end
+    local cur = root.Position
+    local dy = math.abs(dest.Y - cur.Y)
+    if hum and hum.Parent and dy <= 6.5 then
+        local targetWS = 95
+        if hum.WalkSpeed < targetWS then
+            if not State._tokPrio._savedWS then State._tokPrio._savedWS = hum.WalkSpeed end
+            pcall(function() hum.WalkSpeed = targetWS end)
+        end
+        pcall(function() hum:MoveTo(dest) end)
+        State._setWalkAnim(hum, true, 2.0)
+        return
+    end
+    local lookVec = Vector3.new(dest.X - cur.X, 0, dest.Z - cur.Z)
+    if lookVec.Magnitude > 0.12 and nextPos then
+        local lookAt = Vector3.new(nextPos.X + lookVec.X, nextPos.Y, nextPos.Z + lookVec.Z)
+        root.CFrame = CFrame.lookAt(nextPos, lookAt)
+        local dir = lookVec.Unit
+        local spd = speed or 92
+        pcall(function() root.AssemblyLinearVelocity = Vector3.new(dir.X * spd, 0, dir.Z * spd) end)
+    elseif nextPos then
+        root.CFrame = CFrame.new(nextPos)
+    end
+    if hum and hum.Parent then
+        pcall(function() hum:MoveTo(dest) end)
+        State._setWalkAnim(hum, true, 1.8)
+    end
+end
+State._tokPrio.restoreWS = function(hum)
+    local saved = State._tokPrio._savedWS
+    State._tokPrio._savedWS = nil
+    if saved and not State.SpeedHaste and hum and hum.Parent and hum.Health > 0 and hum.WalkSpeed > saved then
+        pcall(function() hum.WalkSpeed = saved end)
+    end
+end
+-- Instant pass-through touch (no CFrame snap, no freeze — lets native server replication sweep cleanly)
 State._tokPrio.collectTouch = function(root, hum, tok, dest, _maxDwell)
     if not (root and root.Parent and tok and tok.Parent) then return false end
-    State._stepTo(root, hum, dest, dest, 4.8)
+    if hum and hum.Parent and dest then
+        pcall(function() hum:MoveTo(dest) end)
+    end
     State._tokPrio.touchOnce(root, tok)
     if not tok.Parent or tok.Transparency >= 0.88 then
         State._tokPrio.fails[tok] = nil
@@ -397,8 +436,8 @@ State._tokPrio.collectTouch = function(root, hum, tok, dest, _maxDwell)
     end
     local f = (State._tokPrio.fails[tok] or 0) + 1
     State._tokPrio.fails[tok] = f
-    -- Cooldown before retry (0.8s -> 1.3s -> 2.9s) so we immediately fly to the next token instead of hovering
-    RecentlyTouchedTokens[tok] = os.clock() + ((f >= 3) and 2.5 or ((f == 2) and 0.9 or 0.4))
+    -- Short retry (0.55s -> 1.05s -> 2.9s) so lagging server tokens get re-swept without hovering
+    RecentlyTouchedTokens[tok] = os.clock() + ((f >= 3) and 2.5 or ((f == 2) and 0.65 or 0.15))
     return false
 end
 State._bloomUI = {}
@@ -1046,7 +1085,7 @@ local function findNearestFieldToken(fieldPos, fieldSize, myPos, dangerZones)
     local zones = dangerZones or getActiveDangerZones()
     local halfX = fieldSize.X * 0.49
     local halfZ = fieldSize.Z * 0.49
-    local bestTok, bestPos, bestTier, bestDist2 = nil, nil, 99, 1e12
+    local bestTok, bestPos, bestScore = nil, nil, 1e12
 
     for _, tok in ipairs(coll:GetChildren()) do
         if tok:IsA("BasePart") and tok.Transparency < 0.88 and not RecentlyTouchedTokens[tok] then
@@ -1056,14 +1095,18 @@ local function findNearestFieldToken(fieldPos, fieldSize, myPos, dangerZones)
                 and math.abs(tp.Y - fieldPos.Y) <= 18
                 and not isPosNearDanger(tp, zones) then
                 local tier = State._tokPrio.getTier(tok)
-                local dx = tp.X - myPos.X
-                local dz = tp.Z - myPos.Z
-                local d2 = dx * dx + dz * dz
-                if tier < bestTier or (tier == bestTier and d2 < bestDist2) then
-                    bestTier = tier
-                    bestDist2 = d2
-                    bestTok = tok
-                    bestPos = tp
+                if tier < 4 then -- skip useless Honey Tokens & Treats completely
+                    local dx = tp.X - myPos.X
+                    local dz = tp.Z - myPos.Z
+                    local dist = math.sqrt(dx * dx + dz * dz)
+                    -- Weighted score: grab nearby Tier 2/3 tokens on the way instead of crossing the whole field
+                    local pen = (tier == 1) and 0 or ((tier == 2) and 14 or 26)
+                    local score = dist + pen
+                    if score < bestScore then
+                        bestScore = score
+                        bestTok = tok
+                        bestPos = tp
+                    end
                 end
             end
         end
@@ -1077,10 +1120,10 @@ local function dashToFieldToken(tok, fieldPos, fieldSize)
     local root, hum = getCharParts()
     if not (root and hum and hum.Health > 0) then return end
 
-    local speed = 152
+    local speed = 96
     local prevT = os.clock()
-    local endT = prevT + 1.2
-    local chainEnd = prevT + 2.0
+    local endT = prevT + 1.4
+    local chainEnd = prevT + 2.4
     local chained = 0
     local zones = getActiveDangerZones()
     local lastZoneScan = prevT
@@ -1123,9 +1166,12 @@ local function dashToFieldToken(tok, fieldPos, fieldSize)
         local standY = getFieldStandY(fieldPos, fieldSize)
         local cur = root.Position
         local flatDist = math.sqrt((tp.X - cur.X)^2 + (tp.Z - cur.Z)^2)
-        local tokY = (flatDist <= 3.5) and math.clamp(tp.Y + 0.5, standY - 1.0, standY + 3.0) or standY
+        local tokY = (flatDist <= 4.5) and math.clamp(tp.Y + 0.5, standY - 1.0, standY + 3.0) or standY
         local dest = Vector3.new(tp.X, tokY, tp.Z)
-        if flatDist <= 3.2 then
+        if flatDist <= 6.0 then
+            State._tokPrio.touchOnce(root, tok)
+        end
+        if flatDist <= 2.2 then
             State._tokPrio.collectTouch(root, hum, tok, dest)
             chained = chained + 1
             local switched = false
@@ -1133,7 +1179,7 @@ local function dashToFieldToken(tok, fieldPos, fieldSize)
                 local nextTok = select(1, findNearestFieldToken(fieldPos, fieldSize, dest, zones))
                 if nextTok and nextTok ~= tok then
                     tok = nextTok
-                    endT = now + 1.2
+                    endT = now + 1.4
                     prevT = now
                     switched = true
                     RunService.Heartbeat:Wait()
@@ -1148,7 +1194,7 @@ local function dashToFieldToken(tok, fieldPos, fieldSize)
             prevT = now
 
             local diff = dest - cur
-            local step = math.min(speed * dt, 4.9)
+            local step = math.min(speed * dt, 2.8)
             local nextPos = (diff.Magnitude <= step) and dest or (cur + diff.Unit * step)
             nextPos = Vector3.new(
                 math.clamp(nextPos.X, fieldPos.X - fieldSize.X * 0.49, fieldPos.X + fieldSize.X * 0.49),
@@ -1156,11 +1202,12 @@ local function dashToFieldToken(tok, fieldPos, fieldSize)
                 math.clamp(nextPos.Z, fieldPos.Z - fieldSize.Z * 0.49, fieldPos.Z + fieldSize.Z * 0.49)
             )
             nextPos = pushPosSafeFromDanger(nextPos, fieldPos, fieldSize, zones)
-            State._stepTo(root, hum, nextPos, dest, 4.9)
+            State._tokPrio.stepMove(root, hum, nextPos, dest, speed)
             RunService.Heartbeat:Wait()
         end
     end
 
+    State._tokPrio.restoreWS(hum)
     State._setWalkAnim(hum, false)
     if not touched then
         RecentlyTouchedTokens[tok] = os.clock()
@@ -1182,7 +1229,7 @@ local function findNearestAnyToken(myPos, maxDist, dangerZones)
     local zones = dangerZones or getActiveDangerZones()
     local limit = maxDist or 150
     local limit2 = limit * limit
-    local bestTok, bestPos, bestTier, bestDist2 = nil, nil, 99, limit2
+    local bestTok, bestPos, bestScore = nil, nil, 1e12
 
     for _, tok in ipairs(coll:GetChildren()) do
         if tok:IsA("BasePart") and tok.Transparency < 0.88 and not RecentlyTouchedTokens[tok] then
@@ -1193,11 +1240,15 @@ local function findNearestAnyToken(myPos, maxDist, dangerZones)
                 local d2 = dx * dx + dz * dz
                 if d2 < limit2 then
                     local tier = State._tokPrio.getTier(tok)
-                    if tier < bestTier or (tier == bestTier and d2 < bestDist2) then
-                        bestTier = tier
-                        bestDist2 = d2
-                        bestTok = tok
-                        bestPos = tp
+                    if tier < 4 then -- skip useless Honey Tokens & Treats completely
+                        local dist = math.sqrt(d2)
+                        local pen = (tier == 1) and 0 or ((tier == 2) and 14 or 26)
+                        local score = dist + pen
+                        if score < bestScore then
+                            bestScore = score
+                            bestTok = tok
+                            bestPos = tp
+                        end
                     end
                 end
             end
@@ -1211,10 +1262,10 @@ local function dashToAnyToken(tok)
     local root, hum = getCharParts()
     if not (root and hum and hum.Health > 0) then return end
 
-    local speed = 152
+    local speed = 96
     local prevT = os.clock()
-    local endT = prevT + 1.2
-    local chainEnd = prevT + 2.0
+    local endT = prevT + 1.4
+    local chainEnd = prevT + 2.4
     local chained = 0
     local zones = getActiveDangerZones()
     local lastZoneScan = prevT
@@ -1257,7 +1308,10 @@ local function dashToAnyToken(tok)
         local dest = Vector3.new(tp.X, tp.Y + 1.8, tp.Z)
         local cur = root.Position
         local flatDist = math.sqrt((dest.X - cur.X)^2 + (dest.Z - cur.Z)^2)
-        if flatDist <= 3.2 then
+        if flatDist <= 6.0 then
+            State._tokPrio.touchOnce(root, tok)
+        end
+        if flatDist <= 2.2 then
             State._tokPrio.collectTouch(root, hum, tok, dest)
             chained = chained + 1
             local switched = false
@@ -1265,7 +1319,7 @@ local function dashToAnyToken(tok)
                 local nextTok = select(1, findNearestAnyToken(dest, 150, zones))
                 if nextTok and nextTok ~= tok then
                     tok = nextTok
-                    endT = now + 1.2
+                    endT = now + 1.4
                     prevT = now
                     switched = true
                     RunService.Heartbeat:Wait()
@@ -1280,14 +1334,15 @@ local function dashToAnyToken(tok)
             prevT = now
 
             local diff = dest - cur
-            local step = math.min(speed * dt, 4.9)
+            local step = math.min(speed * dt, 2.8)
             local nextPos = (diff.Magnitude <= step) and dest or (cur + diff.Unit * step)
             nextPos = pushPosSafeFromDanger(nextPos, nil, nil, zones)
-            State._stepTo(root, hum, nextPos, dest, 4.9)
+            State._tokPrio.stepMove(root, hum, nextPos, dest, speed)
             RunService.Heartbeat:Wait()
         end
     end
 
+    State._tokPrio.restoreWS(hum)
     State._setWalkAnim(hum, false)
     if not touched then
         RecentlyTouchedTokens[tok] = os.clock()
@@ -4630,7 +4685,8 @@ State._booster.getCooldownRem = function(toyName, stats)
     end
 
     local cdObj = toy:FindFirstChild("Cooldown")
-    local cdSec = (cdObj and cdObj:IsA("NumberValue") and cdObj.Value > 0) and cdObj.Value or 3600
+    local defaultCd = (toyName == "Gingerbread House") and 7200 or 3600
+    local cdSec = (cdObj and cdObj:IsA("NumberValue") and cdObj.Value > 0) and cdObj.Value or defaultCd
     local remSrv = 0
     if stats and type(stats.ToyTimes) == "table" and stats.ToyTimes[toyName] then
         local lastUse = tonumber(stats.ToyTimes[toyName]) or 0
@@ -5242,7 +5298,8 @@ State._beesmas.getCooldownRem = function(toyName, stats)
         return math.max(remRetry, 180)
     end
     local cdObj = toy:FindFirstChild("Cooldown")
-    local cdSec = (cdObj and cdObj:IsA("NumberValue") and cdObj.Value > 0) and cdObj.Value or 3600
+    local defaultCd = (toyName == "Gingerbread House") and 7200 or 3600
+    local cdSec = (cdObj and cdObj:IsA("NumberValue") and cdObj.Value > 0) and cdObj.Value or defaultCd
     local remSrv = 0
     if stats and type(stats.ToyTimes) == "table" and stats.ToyTimes[toyName] then
         local lastUse = tonumber(stats.ToyTimes[toyName]) or 0
@@ -5383,11 +5440,32 @@ State._beesmas.run = function()
 
                 local vis, abTxt, ab = getActivateButtonText()
                 local lowAb = tostring(abTxt or ""):lower()
-                if vis and (lowAb:find("wait", 1, true) or lowAb:find("cooldown", 1, true) or lowAb:find("ready in", 1, true)) then
-                    local mm, ss = lowAb:match("(%d+):(%d+)")
+                local isOnCd = vis and (
+                    lowAb:find("wait", 1, true)
+                    or lowAb:find("cooldown", 1, true)
+                    or lowAb:find("ready in", 1, true)
+                    or lowAb:find("play", 1, true)
+                    or lowAb:find("next", 1, true)
+                    or lowAb:find("more", 1, true)
+                    or lowAb:find(":", 1, true)
+                )
+                if isOnCd then
+                    local hh, mm, ss = lowAb:match("(%d+):(%d+):(%d+)")
+                    local m2, s2 = lowAb:match("(%d+):(%d+)")
+                    local onlyH = lowAb:match("(%d+)%s*h")
                     local onlyM = lowAb:match("(%d+)%s*m")
-                    local cdWait = (mm and ss) and (tonumber(mm) * 60 + tonumber(ss) + 3) or (onlyM and (tonumber(onlyM) * 60 + 5)) or 180
+                    local cdWait = (toyName == "Gingerbread House") and 1800 or 300
+                    if hh and mm and ss then
+                        cdWait = tonumber(hh) * 3600 + tonumber(mm) * 60 + tonumber(ss) + 5
+                    elseif m2 and s2 then
+                        cdWait = tonumber(m2) * 60 + tonumber(s2) + 5
+                    elseif onlyH then
+                        cdWait = tonumber(onlyH) * 3600 + (tonumber(onlyM) or 0) * 60 + 5
+                    elseif onlyM then
+                        cdWait = tonumber(onlyM) * 60 + 5
+                    end
                     bm.retryAt[toyName] = os.clock() + cdWait
+                    State.BeesmasStatus = string.format("CD %s: %s", toyName:sub(1, 10), State._specSprout.formatCd(cdWait))
                 else
                     if VirtualInputMgr then
                         pcall(function()
@@ -5423,7 +5501,8 @@ State._beesmas.run = function()
                         end
                         State.BeesmasStatus = string.format("✅ %s (#%d)", toyName, bm.used)
                     else
-                        bm.retryAt[toyName] = os.clock() + 180.0
+                        local failCd = (toyName == "Gingerbread House") and 1800.0 or 300.0
+                        bm.retryAt[toyName] = os.clock() + failCd
                         State.BeesmasStatus = "⏳ Zablokowane: " .. toyName
                     end
                 end
