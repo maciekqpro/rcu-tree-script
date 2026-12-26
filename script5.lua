@@ -15,24 +15,42 @@ local Speed = 75
 local Conns = {}
 local FlyAtt, FlyLV, FlyAO = nil, nil, nil
 
+-- ✅ Pamiętamy pierwotne wartości CanCollide, żeby przywrócić je po locie
+local SavedCollisions = {}
+
+local function applyNoclip()
+    local ch = LP.Character
+    if not ch then return end
+    for _, part in ipairs(ch:GetDescendants()) do
+        if part:IsA("BasePart") then
+            if SavedCollisions[part] == nil then
+                SavedCollisions[part] = part.CanCollide
+            end
+            if part.CanCollide then
+                pcall(function() part.CanCollide = false end)
+            end
+        end
+    end
+end
+
+local function restoreCollisions()
+    for part, val in pairs(SavedCollisions) do
+        if part and part.Parent then
+            pcall(function() part.CanCollide = val end)
+        end
+    end
+    table.clear(SavedCollisions)
+end
+
 local function cleanupPhysics()
+    -- ✅ Przywracamy kolizje przy każdym kończeniu lotu / czyszczeniu
+    restoreCollisions()
     if FlyLV then pcall(function() FlyLV:Destroy() end) FlyLV = nil end
     if FlyAO then pcall(function() FlyAO:Destroy() end) FlyAO = nil end
     if FlyAtt then pcall(function() FlyAtt:Destroy() end) FlyAtt = nil end
     local ch = LP.Character
     local hum = ch and ch:FindFirstChildOfClass("Humanoid")
     if hum then pcall(function() hum.PlatformStand = false end) end
-end
-
--- ✅ NOWA FUNKCJA: wyłącza kolizję wszystkich części postaci (noclip)
-local function applyNoclip()
-    local ch = LP.Character
-    if not ch then return end
-    for _, part in ipairs(ch:GetDescendants()) do
-        if part:IsA("BasePart") and part.CanCollide then
-            pcall(function() part.CanCollide = false end)
-        end
-    end
 end
 
 local function setFly(enable)
@@ -74,7 +92,7 @@ local function setFly(enable)
     FlyAO.CFrame = root.CFrame
     FlyAO.Parent = root
 
-    -- ✅ Aktywujemy noclip od razu po włączeniu lotu
+    -- ✅ Noclip tylko w momencie włączenia lotu
     applyNoclip()
 end
 
@@ -82,7 +100,7 @@ local function shutdownAll()
     if not Active then return end
     Active = false
     Flying = false
-    cleanupPhysics()
+    cleanupPhysics() -- ✅ przywraca kolizje
     for _, c in ipairs(Conns) do
         pcall(function() c:Disconnect() end)
     end
@@ -124,7 +142,7 @@ table.insert(Conns, RunService.RenderStepped:Connect(function()
 
     hum.PlatformStand = true
 
-    -- ✅ Utrzymujemy noclip przez cały czas trwania lotu
+    -- ✅ Noclip utrzymywany tylko gdy Flying == true
     applyNoclip()
 
     local move = Vector3.zero
