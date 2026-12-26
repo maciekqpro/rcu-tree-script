@@ -7219,10 +7219,12 @@ local gui = Instance.new("ScreenGui")
 gui.Name = "BSS_AutoFarmGui"
 gui.ResetOnSpawn = false
 gui.DisplayOrder = 999999
-local okGuiP = pcall(function() gui.Parent = guiParent end)
-if not okGuiP or not gui.Parent then
-    guiParent = PG or LP:WaitForChild("PlayerGui", 15)
-    pcall(function() gui.Parent = guiParent end)
+do
+    local okGuiP = pcall(function() gui.Parent = guiParent end)
+    if not okGuiP or not gui.Parent then
+        guiParent = PG or LP:WaitForChild("PlayerGui", 15)
+        pcall(function() gui.Parent = guiParent end)
+    end
 end
 MainGuiRef = gui
 
