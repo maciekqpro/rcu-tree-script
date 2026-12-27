@@ -2252,7 +2252,10 @@ local function readBearQuest(bearName, forceRefresh)
                             end
                         end
                     end
-                    local tier = allDone and 1 or ((not hasManual) and 2 or (hasAuto and 3 or 4))
+                    local stuckKey = tostring(bearName) .. "::" .. tostring(title)
+                    local stuckExp = State._stuckQuests and State._stuckQuests[stuckKey]
+                    local isStuckDone = allDone and stuckExp and os.clock() < stuckExp
+                    local tier = isStuckDone and 99 or (allDone and 1 or ((not hasManual) and 2 or (hasAuto and 3 or 4)))
                     local guiY = 0
                     pcall(function() guiY = d.AbsolutePosition.Y end)
                     table.insert(matches, {
@@ -2260,6 +2263,7 @@ local function readBearQuest(bearName, forceRefresh)
                         bear = questBear,
                         isMain = isMain == true,
                         tier = tier,
+                        isStuckDone = isStuckDone == true,
                         guiY = guiY,
                         layoutOrder = d.LayoutOrder or 0,
                         idx = #matches + 1,
@@ -3924,7 +3928,7 @@ local function collectWealthClockIfReady()
     return okRun
 end
 
-local function handleTurnInAndNextQuest(bearName)
+local function handleTurnInAndNextQuest(bearName, questName)
     ActiveSubTask = nil
     BusyWithQuestAction = true
     setCollectorActive(false)
@@ -3935,6 +3939,21 @@ local function handleTurnInAndNextQuest(bearName)
         State.QuestsDone = State.QuestsDone + 1
     end
     BusyWithQuestAction = false
+
+    -- Check if the completed quest actually disappeared; if not (e.g. locked until story quests end), skip it and switch to the 2nd quest!
+    local checkAfter = readBearQuest(bearName, true)
+    if questName and checkAfter and checkAfter.allDone and checkAfter.name == questName then
+        if not State._stuckQuests then State._stuckQuests = {} end
+        State._stuckQuests[tostring(bearName) .. "::" .. tostring(questName)] = os.clock() + 300.0
+        local altQ = readBearQuest(bearName, false)
+        if altQ and (not altQ.allDone or altQ.name ~= questName) then
+            State.QuestStatus = string.format("⏭️ Pomijam (zablok.): %s -> %s", tostring(questName):sub(1, 22), altQ.name)
+            return
+        end
+        NpcWaitUntil[bearName] = os.clock() + 30.0
+        State.QuestStatus = string.format("⏳ %s: quest nie chce się oddać (30s)", bearName)
+        return
+    end
 
     -- Wealth Clock ONLY between quests when AutoQuest is ON
     if State.AutoWealthClock then
@@ -7617,10 +7636,14 @@ task.spawn(function()
                 if not cachedBearQuest then
                     handleRequestNewQuest(bear)
                     lastQuestScan = 0
-                elseif cachedBearQuest.allDone then
-                    handleTurnInAndNextQuest(bear)
+                elseif cachedBearQuest.allDone and not cachedBearQuest.isStuckDone then
+                    handleTurnInAndNextQuest(bear, cachedBearQuest.name)
                     cachedBearQuest = nil
                     lastQuestScan = 0
+                elseif cachedBearQuest.allDone and cachedBearQuest.isStuckDone then
+                    State.QuestStatus = string.format("⏳ %s: %s (czeka na inne questy)", bear, tostring(cachedBearQuest.name):sub(1, 28))
+                    State.Status = State.QuestStatus
+                    task.wait(1.0)
                 else
                     local statsNow = fetchPlayerStatsSafe()
                     local unlocked = getUnlockedBeeCount(statsNow)
