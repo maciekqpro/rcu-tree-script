@@ -1213,6 +1213,12 @@ local function dashToFieldToken(tok, fieldPos, fieldSize)
                 end
             end
             if not switched then
+                -- Keep circling immediately instead of stopping when no token is ready right now
+                local ang = now * 2.8
+                local rx = math.max(8, fieldSize.X * 0.34)
+                local rz = math.max(8, fieldSize.Z * 0.34)
+                local oPt = pushPosSafeFromDanger(Vector3.new(fieldPos.X + math.cos(ang) * rx, standY, fieldPos.Z + math.sin(ang) * rz), fieldPos, fieldSize, zones)
+                State._tokPrio.stepMove(root, hum, oPt, oPt, 95)
                 touched = true
                 break
             end
@@ -1234,8 +1240,10 @@ local function dashToFieldToken(tok, fieldPos, fieldSize)
         end
     end
 
-    State._tokPrio.restoreWS(hum)
-    State._setWalkAnim(hum, false)
+    if not isFarmingActive() or State.ForceConvert or BusyWithQuestAction then
+        State._tokPrio.restoreWS(hum)
+        State._setWalkAnim(hum, false)
+    end
     if not touched then
         RecentlyTouchedTokens[tok] = os.clock()
     end
@@ -1369,8 +1377,10 @@ local function dashToAnyToken(tok)
         end
     end
 
-    State._tokPrio.restoreWS(hum)
-    State._setWalkAnim(hum, false)
+    if not isFarmingActive() or State.ForceConvert or BusyWithQuestAction then
+        State._tokPrio.restoreWS(hum)
+        State._setWalkAnim(hum, false)
+    end
     if not touched then
         RecentlyTouchedTokens[tok] = os.clock()
     end
@@ -2960,7 +2970,7 @@ local function farmOneCycleOnField(fieldName, statusPrefix)
         local standY = getFieldStandY(fPos, fSize)
         State.Status = string.format("🌾 %s%s (%s/%s)", statusPrefix or "", fieldName, formatNum(pol), formatNum(cap))
         local prevT = os.clock()
-        local stepEnd = prevT + 0.16
+        local stepEnd = prevT + 0.35
         while Active and isFarmingActive() and not State.ForceConvert and not BusyWithQuestAction and os.clock() < stepEnd do
             if State.CollectTokens and findNearestFieldToken(fPos, fSize, root.Position, zones) then break end
             local rNow, hNow = getCharParts()
@@ -2968,13 +2978,13 @@ local function farmOneCycleOnField(fieldName, statusPrefix)
             local now = os.clock()
             local dt = math.min(now - prevT, 0.033)
             prevT = now
-            -- Keep moving continuously along the orbit (never stop at a stationary point!)
-            local t = now * 2.2
+            -- Keep moving continuously along a fast circle inside the field (never stop!)
+            local t = now * 3.0
             local orbitPt = Vector3.new(fPos.X + math.cos(t) * rx, standY, fPos.Z + math.sin(t) * rz)
             orbitPt = pushPosSafeFromDanger(orbitPt, fPos, fSize, zones)
             local dVec = Vector3.new(orbitPt.X - rNow.Position.X, 0, orbitPt.Z - rNow.Position.Z)
-            if dVec.Magnitude <= 3.0 then
-                t = t + 0.65
+            if dVec.Magnitude <= 6.0 then
+                t = t + 0.9
                 orbitPt = Vector3.new(fPos.X + math.cos(t) * rx, standY, fPos.Z + math.sin(t) * rz)
                 orbitPt = pushPosSafeFromDanger(orbitPt, fPos, fSize, zones)
                 dVec = Vector3.new(orbitPt.X - rNow.Position.X, 0, orbitPt.Z - rNow.Position.Z)
