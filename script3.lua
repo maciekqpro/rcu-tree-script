@@ -5071,7 +5071,8 @@ State._memory.solveOpenBoard = function(tgtShort)
         end
         task.wait(0.15)
     end
-    task.wait(2.1)
+    local isNightBoard = tostring(tgtShort or ""):lower():find("night", 1, true) ~= nil
+    task.wait(isNightBoard and 2.8 or 2.1)
     if not (ml.Visible and frame.Parent) then return 0 end
     slots = mm.collectGridSlots(frame)
     if #slots < 4 then return 0 end
@@ -5121,27 +5122,43 @@ State._memory.solveOpenBoard = function(tgtShort)
     local function revealSlot(idx)
         local entry = slots[idx]
         if not (entry and entry.btn and entry.btn.Parent and entry.btn.Visible) then return nil end
-        tried[idx] = true
         local alreadyKnown = known[idx]
         local t0 = os.clock()
         lastReveal = nil
         if type(firesignal) == "function" then
+            pcall(firesignal, entry.btn.MouseButton1Click)
             pcall(firesignal, entry.btn.Activated)
         else
             clickButtonVim(entry.btn, true)
         end
         if alreadyKnown then
+            tried[idx] = true
             task.wait(0.25)
             return alreadyKnown
         end
         -- Wait properly for server RevealTile (avoid double-clicking while WaitingForResponse = true)
-        local got = waitForReveal(idx, t0, 0.85)
-        if got then return got end
+        local got = waitForReveal(idx, t0, 0.90)
+        if got then
+            tried[idx] = true
+            return got
+        end
+        -- Fallback 1: VIM click with GUI inset (if board just finished InitBadgeChances)
         if isBoardAlive() then
             clickButtonVim(entry.btn, true)
             got = waitForReveal(idx, t0, 1.35)
         end
-        return got or known[idx]
+        -- Fallback 2: VIM click without inset (different mobile/PC viewport offset)
+        if not got and isBoardAlive() then
+            clickButtonVim(entry.btn, false)
+            got = waitForReveal(idx, t0, 1.10)
+        end
+        if got then
+            tried[idx] = true
+            return got
+        end
+        -- Only mark tried if board was no longer responding after retries, so we don't freeze forever
+        tried[idx] = true
+        return known[idx]
     end
 
     local function pickBestKnownPair()
@@ -5185,6 +5202,7 @@ State._memory.solveOpenBoard = function(tgtShort)
     end
 
     local okSolve = pcall(function()
+        local retriedInit = false
         for turn = 1, 20 do
             if not isBoardAlive() then break end
             State.MemoryStatus = string.format("🧠 %s (%d par)", tgtShort, pairsFound)
@@ -5206,6 +5224,17 @@ State._memory.solveOpenBoard = function(tgtShort)
                 if not a then break end
                 local typeA = revealSlot(a)
                 if not isBoardAlive() then break end
+
+                -- If first click got no RevealTile at all (board still animating InitBadgeChances), wait once and retry from slot 1
+                if turn == 1 and not retriedInit and (not typeA or typeA == "") then
+                    retriedInit = true
+                    tried[a] = nil
+                    nextCursor = 1
+                    task.wait(1.0)
+                    slots = mm.collectGridSlots(frame)
+                    typeA = revealSlot(1)
+                    if not isBoardAlive() then break end
+                end
 
                 local twinB = nil
                 if typeA and typeA ~= "" then
