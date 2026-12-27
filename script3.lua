@@ -2856,18 +2856,18 @@ State._sprinkler.place3 = function(fieldName, fPos, fSize)
     local rz = math.max(6, fSize.Z * 0.40)
     local standY = getFieldStandY(fPos, fSize)
     pcall(function()
-        for i = 0, 2 do
+        for i = 0, 3 do
             if not (Active and State.AutoSprinkler and isFarmingActive()) or State.ForceConvert or BusyWithQuestAction or BusyWithPlanter then
                 break
             end
-            local ang = (i * 2 * math.pi) / 3
+            local ang = (i * 2 * math.pi) / 4 + (math.pi / 4)
             local pt = Vector3.new(fPos.X + math.cos(ang) * rx, standY, fPos.Z + math.sin(ang) * rz)
             pt = Vector3.new(
                 math.clamp(pt.X, fPos.X - fSize.X * 0.45, fPos.X + fSize.X * 0.45),
                 standY,
                 math.clamp(pt.Z, fPos.Z - fSize.Z * 0.45, fPos.Z + fSize.Z * 0.45)
             )
-            State.Status = string.format("🚿 Sprinkler %d/3 -> %s", i + 1, tostring(fieldName))
+            State.Status = string.format("🚿 Sprinkler %d/4 -> %s", i + 1, tostring(fieldName))
             local moveEnd = os.clock() + 2.2
             local prevT = os.clock()
             while Active and os.clock() < moveEnd do
@@ -2906,12 +2906,12 @@ State._sprinkler.place3 = function(fieldName, fPos, fSize)
                 sp.count = sp.count + 1
                 placedNow = placedNow + 1
             end
-            if i < 2 then
+            if i < 3 then
                 task.wait(1.6)
             end
         end
     end)
-    if placedNow >= 3 then
+    if placedNow >= 4 then
         sp.placedOnce = true
     end
     sp.placedAt = os.clock()
