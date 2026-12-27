@@ -139,6 +139,7 @@ local State = {
     AutoMeteor        = false,
     AutoFireflies     = false,
     AutoVicious       = false,
+    AutoWindy         = false,
     AutoBooster       = true,
     AutoMemoryMatch   = true,
     AutoBeesmas       = false,
@@ -171,6 +172,7 @@ local State = {
     MeteorStatus      = "Meteor: OFF",
     FireflyStatus     = "Fireflies: OFF",
     ViciousStatus     = "Vicious: OFF",
+    WindyStatus       = "Windy: OFF",
     MemoryStatus      = "Memory: Skanuję...",
     BoosterStatus     = "Booster: Skanuję...",
     BeesmasStatus     = "Beesmas: OFF",
@@ -202,6 +204,7 @@ State._bloom = { busy = false, mode = "global", model = nil, field = nil, pos = 
 State._meteor = { busy = false, target = nil, targetPos = nil, field = nil, waitStart = 0, lootUntil = 0, lootPos = nil, hits = 0, ignored = setmetatable({}, { __mode = "k" }), summonBusy = false, summonUsed = 0, summonLastScanAt = 0, summonRetryAt = 0, summonToyName = nil }
 State._firefly = { busy = false, field = nil, lootUntil = 0, touchedCount = 0, touched = setmetatable({}, { __mode = "k" }), lastTouchAt = 0 }
 State._vicious = { busy = false, field = nil, targetPos = nil, isThorn = false, kills = 0, lastScanAt = 0, lootUntil = 0, wasFighting = false, model = nil }
+State._windy = { busy = false, field = nil, targetPos = nil, prevPos = nil, isCloud = false, levels = 0, lastHp = nil, lastMaxHp = nil, lootUntil = 0, lootPos = nil, lootField = nil, wasFighting = false, model = nil }
 State._booster = {
     busy = false,
     used = 0,
@@ -501,6 +504,7 @@ local function saveConfig(activeFlag)
             autoMeteor        = State.AutoMeteor == true,
             autoFireflies     = State.AutoFireflies == true,
             autoVicious       = State.AutoVicious == true,
+            autoWindy         = State.AutoWindy == true,
             autoBooster       = State.AutoBooster == true,
             autoMemoryMatch   = State.AutoMemoryMatch == true,
             autoBeesmas       = State.AutoBeesmas == true,
@@ -549,6 +553,7 @@ local function loadConfig()
     if type(dec.autoMeteor) == "boolean" then State.AutoMeteor = dec.autoMeteor end
     if type(dec.autoFireflies) == "boolean" then State.AutoFireflies = dec.autoFireflies end
     if type(dec.autoVicious) == "boolean" then State.AutoVicious = dec.autoVicious end
+    if type(dec.autoWindy) == "boolean" then State.AutoWindy = dec.autoWindy end
     if type(dec.autoBooster) == "boolean" then State.AutoBooster = dec.autoBooster end
     if type(dec.autoMemoryMatch) == "boolean" then State.AutoMemoryMatch = dec.autoMemoryMatch end
     if type(dec.autoBeesmas) == "boolean" then State.AutoBeesmas = dec.autoBeesmas end
@@ -610,11 +615,11 @@ local PlanterInterruptAt = 0
 local setCollectorActive = function() end
 
 local function isFarmingActive()
-    return State.AutoFarm or State.AutoQuest or BusyWithSprout or PuffState.busy or State._meteor.busy or State._firefly.busy or State._vicious.busy or State._bloom.busy
+    return State.AutoFarm or State.AutoQuest or BusyWithSprout or PuffState.busy or State._meteor.busy or State._firefly.busy or State._vicious.busy or State._windy.busy or State._bloom.busy
 end
 
 local function isAnyLoopActive()
-    return State.AutoFarm or State.ForceConvert or State.AutoQuest or State.AutoWealthClock or State.AutoPlanters or State.AutoSprout or State.AutoSpecSprout or State.AutoPuffshroom or State.AutoMeteor or State.AutoFireflies or State.AutoVicious or State.AutoBooster or State.AutoMemoryMatch or State.AutoBeesmas or State.AutoBloom or State.BloomsOnField or BusyWithPlanter or BusyWithSprout or PuffState.busy or State._meteor.busy or State._firefly.busy or State._vicious.busy or State._booster.busy or State._memory.busy or State._beesmas.busy or State._specSprout.busy or State._bloom.busy or ClaimingHiveNow
+    return State.AutoFarm or State.ForceConvert or State.AutoQuest or State.AutoWealthClock or State.AutoPlanters or State.AutoSprout or State.AutoSpecSprout or State.AutoPuffshroom or State.AutoMeteor or State.AutoFireflies or State.AutoVicious or State.AutoWindy or State.AutoBooster or State.AutoMemoryMatch or State.AutoBeesmas or State.AutoBloom or State.BloomsOnField or BusyWithPlanter or BusyWithSprout or PuffState.busy or State._meteor.busy or State._firefly.busy or State._vicious.busy or State._windy.busy or State._booster.busy or State._memory.busy or State._beesmas.busy or State._specSprout.busy or State._bloom.busy or ClaimingHiveNow
 end
 
 -- ============================================================================
@@ -6145,6 +6150,8 @@ task.spawn(function()
                 or State._firefly.busy
                 or State._vicious.busy
                 or (State._vicious.lootUntil > 0)
+                or State._windy.busy
+                or (State._windy.lootUntil > 0)
                 or (State._bloom.busy and State._bloom.sweepUntil > 0)
                 or State._sprinkler.busy
                 or State._memory.busy
@@ -6615,6 +6622,421 @@ task.spawn(function()
                 State.ViciousStatus = "Vicious: OFF"
             end
 
+            -- Priority 2A2: Auto Wild Windy Bee (default OFF; tracks across fields, dodges tornadoes/wind attacks, detects HP reset/level-up -> 10s ring token loot)
+            if not State._windy.find then
+                State._windy.find = function(unlockedBees)
+                    local monsters = workspace:FindFirstChild("Monsters")
+                    if monsters then
+                        for _, m in ipairs(monsters:GetChildren()) do
+                            if m:IsA("Model") then
+                                local mt = m:FindFirstChild("MonsterType")
+                                local low = (mt and tostring(mt.Value) or m.Name):lower()
+                                if low:find("windy", 1, true) then
+                                    local hum = m:FindFirstChildOfClass("Humanoid")
+                                    local fin = m:FindFirstChild("Finished")
+                                    if not (fin and fin:IsA("BoolValue") and fin.Value == true) then
+                                        local pos = nil
+                                        local pp = m.PrimaryPart or m:FindFirstChild("HumanoidRootPart") or m:FindFirstChild("Torso") or m:FindFirstChildWhichIsA("BasePart")
+                                        if pp then
+                                            pos = pp.Position
+                                        else
+                                            local okB, cf = pcall(function() return m:GetBoundingBox() end)
+                                            if okB and cf then pos = cf.Position end
+                                        end
+                                        if pos then
+                                            local fName = getClosestFieldToPos(pos)
+                                            if fName and getFieldUnlockRequirement(fName) <= (unlockedBees or 0) then
+                                                local hp = hum and hum.Health or nil
+                                                local maxHp = hum and hum.MaxHealth or nil
+                                                return fName, pos, false, m, hp, maxHp
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                    -- Fallback: unawakened Wild Windy Bee hiding in a field cloud (workspace.NPCBees)
+                    local npcBees = workspace:FindFirstChild("NPCBees")
+                    if npcBees then
+                        for _, b in ipairs(npcBees:GetChildren()) do
+                            if b.Name:lower():find("windy", 1, true) then
+                                local pos = nil
+                                if b:IsA("BasePart") then
+                                    pos = b.Position
+                                elseif b:IsA("Model") then
+                                    local pp = b.PrimaryPart or b:FindFirstChildWhichIsA("BasePart", true)
+                                    if pp then pos = pp.Position end
+                                end
+                                if pos then
+                                    local fName = getClosestFieldToPos(pos)
+                                    if fName and getFieldUnlockRequirement(fName) <= (unlockedBees or 0) then
+                                        return fName, pos, true, b, nil, nil
+                                    end
+                                end
+                            end
+                        end
+                    end
+                    return nil, nil, false, nil, nil, nil
+                end
+
+                State._windy.getDangerZones = function(wPos, fPos, fSize)
+                    local zones = getActiveDangerZones()
+                    if wPos then
+                        table.insert(zones, { pos = wPos, r = 18.0 })
+                    end
+                    local function addWindHazard(p)
+                        if not (p and p:IsA("BasePart")) then return end
+                        if p.Transparency >= 0.94 then return end
+                        local nm = p.Name:lower()
+                        local isHazard = nm:find("tornado", 1, true)
+                            or nm:find("wind", 1, true)
+                            or nm:find("gust", 1, true)
+                            or nm:find("warning", 1, true)
+                            or nm:find("shock", 1, true)
+                            or nm:find("blast", 1, true)
+                        if not isHazard then return end
+                        if nm:find("windy", 1, true) and nm:find("cloud", 1, true) then return end
+                        local pp = p.Position
+                        if fPos and fSize then
+                            if math.abs(pp.X - fPos.X) > (fSize.X * 0.70)
+                                or math.abs(pp.Z - fPos.Z) > (fSize.Z * 0.70)
+                                or math.abs(pp.Y - fPos.Y) > 40 then
+                                return
+                            end
+                        end
+                        local rad = math.max(p.Size.X, p.Size.Z) * 0.5 + 10.0
+                        rad = math.clamp(rad, 14.0, 28.0)
+                        table.insert(zones, { pos = pp, r = rad })
+                    end
+                    for _, folderName in ipairs({ "Particles", "Happenings", "FlyingEntities" }) do
+                        local fld = workspace:FindFirstChild(folderName)
+                        if fld then
+                            for _, ch in ipairs(fld:GetChildren()) do
+                                if ch:IsA("BasePart") then
+                                    addWindHazard(ch)
+                                elseif ch:IsA("Model") or ch:IsA("Folder") then
+                                    local nm = ch.Name:lower()
+                                    if nm:find("tornado", 1, true) or nm:find("wind", 1, true) or nm:find("gust", 1, true) or nm:find("warning", 1, true) then
+                                        for _, sub in ipairs(ch:GetDescendants()) do
+                                            if sub:IsA("BasePart") then addWindHazard(sub) end
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                    return zones
+                end
+
+                State._windy.findSafeSpot = function(fPos, fSize, standY, myPos, zones, wPos)
+                    local halfX = fSize.X * 0.45
+                    local halfZ = fSize.Z * 0.45
+                    local bestPos = nil
+                    local bestScore = -999999
+                    local stepX = math.max(5, halfX * 2 / 8)
+                    local stepZ = math.max(5, halfZ * 2 / 8)
+                    local idealDist = 22.0
+                    for x = fPos.X - halfX, fPos.X + halfX, stepX do
+                        for z = fPos.Z - halfZ, fPos.Z + halfZ, stepZ do
+                            local cand = Vector3.new(x, standY, z)
+                            local clr = State._vicious.minClearance(cand, zones)
+                            local travel = math.sqrt((x - myPos.X) ^ 2 + (z - myPos.Z) ^ 2)
+                            local wPenalty = 0
+                            if wPos then
+                                local wd = math.sqrt((x - wPos.X) ^ 2 + (z - wPos.Z) ^ 2)
+                                wPenalty = math.abs(wd - idealDist) * 14.0
+                            end
+                            local score = (clr >= 0.5)
+                                and (1000 - wPenalty - travel * 0.25)
+                                or (clr * 25 - wPenalty * 0.3 - travel * 0.1)
+                            if score > bestScore then
+                                bestScore = score
+                                bestPos = cand
+                            end
+                        end
+                    end
+                    return bestPos or Vector3.new(fPos.X, standY, fPos.Z)
+                end
+
+                State._windy.lootRing = function()
+                    local w = State._windy
+                    local center = w.lootPos
+                    if not center and w.lootField then
+                        local fPos, fSize = getFieldBounds(w.lootField)
+                        if fPos and fSize then center = Vector3.new(fPos.X, getFieldStandY(fPos, fSize), fPos.Z) end
+                    end
+                    if not center then return end
+                    local root, hum = getCharParts()
+                    if not (root and hum and hum.Health > 0) then return end
+                    local rem = math.max(0, math.ceil(w.lootUntil - os.clock()))
+                    State.WindyStatus = string.format("🌪️ Dropy poz.%d (%ds)", w.levels, rem)
+                    local zones = State._windy.getDangerZones(nil, nil, nil)
+                    local tok = select(1, findNearestAnyToken(center, 48, zones))
+                    if tok and tok.Parent then
+                        local tp = tok.Position
+                        local dest = Vector3.new(tp.X, tp.Y + 1.8, tp.Z)
+                        local flatDist = (Vector2.new(root.Position.X - dest.X, root.Position.Z - dest.Z)).Magnitude
+                        if flatDist <= 6.0 then
+                            State._tokPrio.touchOnce(root, tok)
+                        end
+                        if flatDist <= 2.4 then
+                            State._tokPrio.collectTouch(root, hum, tok, dest)
+                        else
+                            State._tokPrio.stepMove(root, hum, dest, dest, 95)
+                        end
+                    else
+                        -- Circle smoothly around the drop ring so no spawning token is missed
+                        local t = os.clock() * 2.8
+                        local oPt = Vector3.new(center.X + math.cos(t) * 18, center.Y + 1.5, center.Z + math.sin(t) * 18)
+                        State._tokPrio.stepMove(root, hum, oPt, oPt, 95)
+                    end
+                    RunService.Heartbeat:Wait()
+                end
+
+                State._windy.step = function()
+                    local w = State._windy
+                    if not (w.busy and w.field) then return end
+                    local fPos, fSize = getFieldBounds(w.field)
+                    if not fPos then
+                        w.busy = false
+                        w.field = nil
+                        w.targetPos = nil
+                        w.model = nil
+                        return
+                    end
+                    State.SelectedField = w.field
+                    local standY = getFieldStandY(fPos, fSize)
+                    local root, hum = getCharParts()
+                    if not (root and hum and hum.Health > 0) then return end
+
+                    if w.isCloud then
+                        local cPos = w.targetPos or Vector3.new(fPos.X, standY, fPos.Z)
+                        State.WindyStatus = "🌪️ Budzę chmurę: " .. tostring(w.field)
+                        local dist = (Vector2.new(root.Position.X - cPos.X, root.Position.Z - cPos.Z)).Magnitude
+                        if dist > 6.0 then
+                            glideToPos(Vector3.new(cPos.X, cPos.Y - 1.5, cPos.Z), 145, function()
+                                return not State.AutoWindy or BusyWithPlanter or BusyWithQuestAction
+                            end)
+                        elseif w.model and w.model.Parent and type(firetouchinterest) == "function" then
+                            local bp = w.model:IsA("BasePart") and w.model or w.model:FindFirstChildWhichIsA("BasePart", true)
+                            if bp then
+                                pcall(firetouchinterest, root, bp, 0)
+                                pcall(firetouchinterest, root, bp, 1)
+                            end
+                        end
+                        return
+                    end
+
+                    local center = Vector3.new(fPos.X, standY, fPos.Z)
+                    local fDist = (Vector2.new(root.Position.X - center.X, root.Position.Z - center.Z)).Magnitude
+                    if fDist > math.max(fSize.X, fSize.Z) * 0.65 + 25 then
+                        State.WindyStatus = "🌪️ Lecę: " .. tostring(w.field)
+                        glideToPos(center, 150, function() return not State.AutoWindy or BusyWithPlanter or BusyWithQuestAction end)
+                        return
+                    end
+
+                    local loopEnd = os.clock() + 1.0
+                    local prevT = os.clock()
+                    local safeGoal = nil
+                    local lastScan = 0
+                    local lastZoneAt = 0
+                    local zones = {}
+
+                    while Active and State.AutoWindy and not BusyWithPlanter and not BusyWithQuestAction and not State.ForceConvert and os.clock() < loopEnd do
+                        if w.model and not w.model.Parent then break end
+                        root, hum = getCharParts()
+                        if not (root and hum and hum.Health > 0) then break end
+
+                        local livePos = w.targetPos
+                        local hp, maxHp = nil, nil
+                        if w.model and w.model.Parent then
+                            local pp = w.model.PrimaryPart or w.model:FindFirstChild("HumanoidRootPart") or w.model:FindFirstChild("Torso") or w.model:FindFirstChildWhichIsA("BasePart")
+                            if pp then
+                                livePos = pp.Position
+                                w.prevPos = w.targetPos or livePos
+                                w.targetPos = livePos
+                            end
+                            local mHum = w.model:FindFirstChildOfClass("Humanoid")
+                            if mHum then
+                                hp, maxHp = mHum.Health, mHum.MaxHealth
+                            end
+                        end
+
+                        -- Detect HP reset / level-up inside combat loop immediately
+                        if hp and maxHp and maxHp > 0 then
+                            local hadLow = w.lastHp and w.lastMaxHp and w.lastMaxHp > 0 and (w.lastHp <= w.lastMaxHp * 0.25)
+                            local jumpedFull = (hp >= maxHp * 0.75)
+                            local maxRose = w.lastMaxHp and (maxHp > w.lastMaxHp * 1.05)
+                            if (hadLow and jumpedFull) or maxRose or (hp <= 0) then
+                                w.levels = w.levels + 1
+                                w.lootPos = w.prevPos or livePos
+                                w.lootField = w.field
+                                w.lootUntil = os.clock() + 10.0
+                                w.lastHp, w.lastMaxHp = hp, maxHp
+                                State.WindyStatus = string.format("🌪️ Dropy poz.%d (10s)", w.levels)
+                                return
+                            end
+                            w.lastHp, w.lastMaxHp = hp, maxHp
+                        end
+
+                        local hpPct = (hp and maxHp and maxHp > 0) and math.floor((hp / maxHp) * 100 + 0.5) or -1
+                        if hpPct >= 0 then
+                            State.WindyStatus = string.format("🌪️ %s (%d%%)", tostring(w.field):sub(1, 10), hpPct)
+                        else
+                            State.WindyStatus = "🌪️ " .. tostring(w.field)
+                        end
+
+                        local now = os.clock()
+                        local dt = math.min(now - prevT, 0.033)
+                        prevT = now
+                        if (now - lastZoneAt) >= 0.08 then
+                            lastZoneAt = now
+                            zones = State._windy.getDangerZones(livePos, fPos, fSize)
+                        end
+                        local curPos = root.Position
+                        local clrNow = State._vicious.minClearance(curPos, zones)
+
+                        if clrNow < 1.5 or not safeGoal or (now - lastScan) >= 0.22 or State._vicious.minClearance(safeGoal, zones) < 0.2 then
+                            lastScan = now
+                            if clrNow < 1.5 then
+                                safeGoal = State._windy.findSafeSpot(fPos, fSize, standY, curPos, zones, livePos)
+                            else
+                                local tok, tokPos = findNearestFieldToken(fPos, fSize, curPos, zones)
+                                local tokNearW = (not livePos) or (tokPos and (Vector2.new(tokPos.X - livePos.X, tokPos.Z - livePos.Z)).Magnitude <= 34.0)
+                                if tok and tokPos and tokNearW and State._vicious.minClearance(tokPos, zones) >= 0.5 then
+                                    safeGoal = Vector3.new(tokPos.X, standY, tokPos.Z)
+                                else
+                                    safeGoal = State._windy.findSafeSpot(fPos, fSize, standY, curPos, zones, livePos)
+                                end
+                            end
+                        end
+
+                        if safeGoal then
+                            local diff = Vector3.new(safeGoal.X - curPos.X, standY - curPos.Y, safeGoal.Z - curPos.Z)
+                            local step = math.min(142 * dt, 4.8)
+                            local nextPos = (diff.Magnitude <= step) and Vector3.new(safeGoal.X, standY, safeGoal.Z) or (curPos + diff.Unit * step)
+                            nextPos = Vector3.new(
+                                math.clamp(nextPos.X, fPos.X - fSize.X * 0.45, fPos.X + fSize.X * 0.45),
+                                standY,
+                                math.clamp(nextPos.Z, fPos.Z - fSize.Z * 0.45, fPos.Z + fSize.Z * 0.45)
+                            )
+                            if State._vicious.minClearance(nextPos, zones) < clrNow and clrNow < 4.0 then
+                                local alt = State._windy.findSafeSpot(fPos, fSize, standY, curPos, zones, livePos)
+                                if alt then
+                                    safeGoal = alt
+                                    local aDiff = Vector3.new(alt.X - curPos.X, standY - curPos.Y, alt.Z - curPos.Z)
+                                    nextPos = (aDiff.Magnitude <= step) and alt or (curPos + aDiff.Unit * step)
+                                end
+                            end
+                            State._stepTo(root, hum, nextPos, safeGoal, 4.8)
+                        end
+                        RunService.Heartbeat:Wait()
+                    end
+                    State._setWalkAnim(hum, false)
+                end
+            end
+
+            if State.AutoWindy and not BusyWithPlanter and not BusyWithQuestAction then
+                local w = State._windy
+                if w.lootUntil > 0 then
+                    if os.clock() < w.lootUntil then
+                        w.lootRing()
+                        return
+                    end
+                    w.lootUntil = 0
+                    w.lootPos = nil
+                    w.lootField = nil
+                    w.lastHp = nil
+                    w.lastMaxHp = nil
+                end
+                local unlockedW = getUnlockedBeeCount(fetchPlayerStatsSafe())
+                local wField, wPos, wCloud, wModel, wHp, wMaxHp = w.find(unlockedW)
+                if wField then
+                    if not w.busy then
+                        State._meteor.busy = false
+                        State._firefly.busy = false
+                        PuffState.busy = false
+                        State._bloom.busy = false
+                        BusyWithSprout = false
+                        SproutState.lootUntil = 0
+                        State._sprinkler.lastField = nil
+                    end
+                    -- Detect level-up between scans (HP reset OR teleported > 45 studs to a new field)
+                    if not wCloud and w.wasFighting then
+                        local jumpedDist = (w.prevPos and wPos) and (wPos - w.prevPos).Magnitude or 0
+                        local hadLow = w.lastHp and w.lastMaxHp and w.lastMaxHp > 0 and (w.lastHp <= w.lastMaxHp * 0.25)
+                        local jumpedFull = wHp and wMaxHp and wMaxHp > 0 and (wHp >= wMaxHp * 0.75)
+                        local maxRose = w.lastMaxHp and wMaxHp and (wMaxHp > w.lastMaxHp * 1.05)
+                        if (hadLow and jumpedFull) or maxRose or (jumpedDist > 45) then
+                            w.levels = w.levels + 1
+                            w.lootPos = w.prevPos or wPos
+                            w.lootField = w.field or wField
+                            w.lootUntil = os.clock() + 10.0
+                            w.lastHp, w.lastMaxHp = wHp, wMaxHp
+                            w.prevPos = wPos
+                            w.field = wField
+                            w.targetPos = wPos
+                            w.model = wModel
+                            w.lootRing()
+                            return
+                        end
+                    end
+                    w.busy = true
+                    w.prevPos = w.targetPos or wPos
+                    w.field = wField
+                    w.targetPos = wPos
+                    w.isCloud = wCloud == true
+                    w.model = wModel
+                    if not w.isCloud then
+                        w.wasFighting = true
+                        if wHp and wMaxHp then w.lastHp, w.lastMaxHp = wHp, wMaxHp end
+                    end
+                    w.step()
+                    return
+                elseif w.busy and w.wasFighting and (w.prevPos or w.field) then
+                    w.levels = w.levels + 1
+                    w.wasFighting = false
+                    w.model = nil
+                    w.isCloud = false
+                    w.lootPos = w.prevPos or w.targetPos
+                    w.lootField = w.field
+                    w.lootUntil = os.clock() + 10.0
+                    w.lootRing()
+                    return
+                elseif w.busy then
+                    w.busy = false
+                    w.field = nil
+                    w.targetPos = nil
+                    w.prevPos = nil
+                    w.isCloud = false
+                    w.wasFighting = false
+                    w.model = nil
+                    w.lastHp = nil
+                    w.lastMaxHp = nil
+                    State.SelectedField = State.SavedField or State.SelectedField
+                    State.WindyStatus = string.format("Windy: Szukam... (#%d)", w.levels)
+                else
+                    State.WindyStatus = string.format("Windy: Szukam... (#%d)", w.levels)
+                end
+            elseif not State.AutoWindy then
+                if State._windy.busy or State._windy.lootUntil > 0 then
+                    State._windy.busy = false
+                    State._windy.field = nil
+                    State._windy.targetPos = nil
+                    State._windy.prevPos = nil
+                    State._windy.isCloud = false
+                    State._windy.wasFighting = false
+                    State._windy.lootUntil = 0
+                    State._windy.lootPos = nil
+                    State._windy.lootField = nil
+                    State._windy.lastHp = nil
+                    State._windy.lastMaxHp = nil
+                    State._windy.model = nil
+                end
+                State.WindyStatus = "Windy: OFF"
+            end
+
             -- Priority 2B: Auto Meteor Shower (1 locked circle -> wait impact -> 2s loot -> next circle)
             if State.AutoMeteor and not BusyWithPlanter and not BusyWithQuestAction then
                 local m = State._meteor
@@ -6674,58 +7096,6 @@ task.spawn(function()
                     State._meteor.lootPos = nil
                 end
                 State.MeteorStatus = "Meteor: OFF"
-            end
-
-            -- Priority 2C: Auto Fireflies (grounded only on 1 field -> 5s token loot -> re-check)
-            if State.AutoFireflies and not BusyWithPlanter and not BusyWithQuestAction and not State._meteor.busy and not PuffState.busy then
-                local ff = State._firefly
-                local statsF = fetchPlayerStatsSafe()
-                local unlockedF = getUnlockedBeeCount(statsF)
-                if ff.busy then
-                    if ff.lootUntil > 0 then
-                        if os.clock() < ff.lootUntil then
-                            ff.lootLoop()
-                            return
-                        end
-                        ff.lootUntil = 0
-                        table.clear(ff.touched)
-                        local nxtField = ff.findField(unlockedF)
-                        if nxtField then
-                            ff.field = nxtField
-                            ff.step()
-                            return
-                        end
-                        ff.busy = false
-                        ff.field = nil
-                        State.SelectedField = State.SavedField or State.SelectedField
-                        State.FireflyStatus = string.format("Fireflies: Szukam... (#%d)", ff.touchedCount)
-                    elseif ff.field then
-                        ff.step()
-                        return
-                    else
-                        ff.busy = false
-                    end
-                else
-                    local fField = ff.findField(unlockedF)
-                    if fField then
-                        ff.field = fField
-                        ff.lootUntil = 0
-                        table.clear(ff.touched)
-                        ff.busy = true
-                        ff.step()
-                        return
-                    else
-                        State.FireflyStatus = string.format("Fireflies: Szukam... (#%d)", ff.touchedCount)
-                    end
-                end
-            elseif not State.AutoFireflies then
-                if State._firefly.busy then
-                    State._firefly.busy = false
-                    State._firefly.field = nil
-                    State._firefly.lootUntil = 0
-                    table.clear(State._firefly.touched)
-                end
-                State.FireflyStatus = "Fireflies: OFF"
             end
 
             -- Priority 3: Auto Puffshroom (destroy puffshrooms -> 8s token loot while detecting chained spawns)
@@ -6969,6 +7339,58 @@ task.spawn(function()
                 end
             elseif not State.AutoSpecSprout then
                 State.SpecSproutStatus = "Summon: OFF"
+            end
+
+            -- Priority 4B2 (pos #11): Auto Fireflies (grounded only on 1 field -> 5s token loot -> re-check)
+            if State.AutoFireflies and not BusyWithPlanter and not BusyWithQuestAction and not State._meteor.busy and not PuffState.busy and not State._bloom.busy and not BusyWithSprout and not State._specSprout.busy then
+                local ff = State._firefly
+                local statsF = fetchPlayerStatsSafe()
+                local unlockedF = getUnlockedBeeCount(statsF)
+                if ff.busy then
+                    if ff.lootUntil > 0 then
+                        if os.clock() < ff.lootUntil then
+                            ff.lootLoop()
+                            return
+                        end
+                        ff.lootUntil = 0
+                        table.clear(ff.touched)
+                        local nxtField = ff.findField(unlockedF)
+                        if nxtField then
+                            ff.field = nxtField
+                            ff.step()
+                            return
+                        end
+                        ff.busy = false
+                        ff.field = nil
+                        State.SelectedField = State.SavedField or State.SelectedField
+                        State.FireflyStatus = string.format("Fireflies: Szukam... (#%d)", ff.touchedCount)
+                    elseif ff.field then
+                        ff.step()
+                        return
+                    else
+                        ff.busy = false
+                    end
+                else
+                    local fField = ff.findField(unlockedF)
+                    if fField then
+                        ff.field = fField
+                        ff.lootUntil = 0
+                        table.clear(ff.touched)
+                        ff.busy = true
+                        ff.step()
+                        return
+                    else
+                        State.FireflyStatus = string.format("Fireflies: Szukam... (#%d)", ff.touchedCount)
+                    end
+                end
+            elseif not State.AutoFireflies then
+                if State._firefly.busy then
+                    State._firefly.busy = false
+                    State._firefly.field = nil
+                    State._firefly.lootUntil = 0
+                    table.clear(State._firefly.touched)
+                end
+                State.FireflyStatus = "Fireflies: OFF"
             end
 
             -- Priority 4C: Auto Mythic Meteor Shower Summoner (2-in-1 with AutoMeteor)
@@ -7226,6 +7648,18 @@ task.spawn(function()
             State._vicious.lootUntil = 0
             State._vicious.wasFighting = false
             State._vicious.model = nil
+            State._windy.busy = false
+            State._windy.field = nil
+            State._windy.targetPos = nil
+            State._windy.prevPos = nil
+            State._windy.isCloud = false
+            State._windy.lootUntil = 0
+            State._windy.lootPos = nil
+            State._windy.lootField = nil
+            State._windy.wasFighting = false
+            State._windy.lastHp = nil
+            State._windy.lastMaxHp = nil
+            State._windy.model = nil
             State._sprinkler.busy = false
             State._booster.busy = false
             State._memory.busy = false
@@ -8044,25 +8478,30 @@ do
     State._ui.meteorLbl = State._ui.makeStatusBox(meteorCard, State.MeteorStatus, UDim2.new(0, 0, 0, 60), UDim2.new(1, 0, 0, 32), Theme.StatusAmber)
     State._ui.meteorLbl.TextSize = 9
 
-    local ovCard = State._ui.makeCard(wp, "⚡ BOOSTER, ✨ FIREFLIES, ⚔️ VICIOUS, 🧠 MEMORY & 🎄 BEESMAS", UDim2.new(0, 0, 0, 256), UDim2.new(1, 0, 0, 128), 3)
-    State._ui.boosterDrawerBtn = makeBtn(ovCard, "⚡ Tryb: Wszystkie Boostery  ▼", UDim2.new(0, 0, 0, 22), UDim2.new(0, 120, 0, 24), Theme.BtnBase)
-    State._ui.boosterDrawerBtn.TextSize = 8
+    local ovCard = State._ui.makeCard(wp, "⚡ BOOSTER, ✨ FIREFLIES, ⚔️ VICIOUS, 🌪️ WINDY, 🧠 MEMORY & 🎄 BEESMAS", UDim2.new(0, 0, 0, 256), UDim2.new(1, 0, 0, 128), 3)
+    State._ui.boosterDrawerBtn = makeBtn(ovCard, "⚡ Tryb: Wszystkie Boostery  ▼", UDim2.new(0, 0, 0, 22), UDim2.new(0, 104, 0, 24), Theme.BtnBase)
+    State._ui.boosterDrawerBtn.TextSize = 7
     State._ui.boosterDrawerBtn.TextXAlignment = Enum.TextXAlignment.Left
-    Instance.new("UIPadding", State._ui.boosterDrawerBtn).PaddingLeft = UDim.new(0, 6)
-    State._ui.boosterBtn = makeBtn(ovCard, "⚡ BOOSTER: ON", UDim2.new(0, 0, 0, 50), UDim2.new(0, 120, 0, 26), Theme.StatusMintDark)
-    State._ui.boosterBtn.TextSize = 8
-    State._ui.boosterLbl = State._ui.makeStatusBox(ovCard, State.BoosterStatus, UDim2.new(0, 0, 0, 80), UDim2.new(0, 120, 0, 22), Theme.StatusAmber)
-    State._ui.boosterLbl.TextSize = 8
+    Instance.new("UIPadding", State._ui.boosterDrawerBtn).PaddingLeft = UDim.new(0, 4)
+    State._ui.boosterBtn = makeBtn(ovCard, "⚡ BOOSTER: ON", UDim2.new(0, 0, 0, 50), UDim2.new(0, 104, 0, 26), Theme.StatusMintDark)
+    State._ui.boosterBtn.TextSize = 7
+    State._ui.boosterLbl = State._ui.makeStatusBox(ovCard, State.BoosterStatus, UDim2.new(0, 0, 0, 80), UDim2.new(0, 104, 0, 22), Theme.StatusAmber)
+    State._ui.boosterLbl.TextSize = 7
 
-    State._ui.fireflyBtn = makeBtn(ovCard, "✨ FIREFLIES: OFF", UDim2.new(0, 126, 0, 22), UDim2.new(0, 92, 0, 36), Theme.BtnBase)
-    State._ui.fireflyBtn.TextSize = 8
-    State._ui.fireflyLbl = State._ui.makeStatusBox(ovCard, State.FireflyStatus, UDim2.new(0, 126, 0, 62), UDim2.new(0, 92, 0, 40), Theme.StatusAmber)
-    State._ui.fireflyLbl.TextSize = 8
+    State._ui.fireflyBtn = makeBtn(ovCard, "✨ FIREFLIES: OFF", UDim2.new(0, 110, 0, 22), UDim2.new(0, 78, 0, 36), Theme.BtnBase)
+    State._ui.fireflyBtn.TextSize = 7
+    State._ui.fireflyLbl = State._ui.makeStatusBox(ovCard, State.FireflyStatus, UDim2.new(0, 110, 0, 62), UDim2.new(0, 78, 0, 40), Theme.StatusAmber)
+    State._ui.fireflyLbl.TextSize = 7
 
-    State._ui.viciousBtn = makeBtn(ovCard, "⚔️ VICIOUS: OFF", UDim2.new(0, 224, 0, 22), UDim2.new(0, 92, 0, 36), Theme.BtnBase)
-    State._ui.viciousBtn.TextSize = 8
-    State._ui.viciousLbl = State._ui.makeStatusBox(ovCard, State.ViciousStatus, UDim2.new(0, 224, 0, 62), UDim2.new(0, 92, 0, 40), Theme.StatusRose)
-    State._ui.viciousLbl.TextSize = 8
+    State._ui.viciousBtn = makeBtn(ovCard, "⚔️ VICIOUS: OFF", UDim2.new(0, 194, 0, 22), UDim2.new(0, 78, 0, 36), Theme.BtnBase)
+    State._ui.viciousBtn.TextSize = 7
+    State._ui.viciousLbl = State._ui.makeStatusBox(ovCard, State.ViciousStatus, UDim2.new(0, 194, 0, 62), UDim2.new(0, 78, 0, 40), Theme.StatusRose)
+    State._ui.viciousLbl.TextSize = 7
+
+    State._ui.windyBtn = makeBtn(ovCard, "🌪️ WINDY: OFF", UDim2.new(0, 278, 0, 22), UDim2.new(0, 78, 0, 36), Theme.BtnBase)
+    State._ui.windyBtn.TextSize = 7
+    State._ui.windyLbl = State._ui.makeStatusBox(ovCard, State.WindyStatus, UDim2.new(0, 278, 0, 62), UDim2.new(0, 78, 0, 40), Theme.CardStroke)
+    State._ui.windyLbl.TextSize = 7
 
     local function makeMiniTile(xOff, w, cap, col)
         local box = Instance.new("Frame")
@@ -8105,19 +8544,19 @@ do
         vl.Parent = box
         return vl
     end
-    State._ui.memBtn = makeBtn(ovCard, "🧠 MEMORY: ON", UDim2.new(0, 322, 0, 22), UDim2.new(0, 108, 0, 36), Theme.StatusMintDark)
-    State._ui.memBtn.TextSize = 8
-    State._ui.memLbl = State._ui.makeStatusBox(ovCard, State.MemoryStatus, UDim2.new(0, 322, 0, 62), UDim2.new(0, 108, 0, 40), Theme.StatusMint)
-    State._ui.memLbl.TextSize = 8
+    State._ui.memBtn = makeBtn(ovCard, "🧠 MEMORY: ON", UDim2.new(0, 362, 0, 22), UDim2.new(0, 88, 0, 36), Theme.StatusMintDark)
+    State._ui.memBtn.TextSize = 7
+    State._ui.memLbl = State._ui.makeStatusBox(ovCard, State.MemoryStatus, UDim2.new(0, 362, 0, 62), UDim2.new(0, 88, 0, 40), Theme.StatusMint)
+    State._ui.memLbl.TextSize = 7
 
-    State._ui.beesmasDrawerBtn = makeBtn(ovCard, "🎄 Lista (9/9)  ▼", UDim2.new(0, 436, 0, 22), UDim2.new(0, 120, 0, 24), Theme.BtnBase)
-    State._ui.beesmasDrawerBtn.TextSize = 8
+    State._ui.beesmasDrawerBtn = makeBtn(ovCard, "🎄 Lista (9/9)  ▼", UDim2.new(0, 456, 0, 22), UDim2.new(0, 100, 0, 24), Theme.BtnBase)
+    State._ui.beesmasDrawerBtn.TextSize = 7
     State._ui.beesmasDrawerBtn.TextXAlignment = Enum.TextXAlignment.Left
-    Instance.new("UIPadding", State._ui.beesmasDrawerBtn).PaddingLeft = UDim.new(0, 6)
-    State._ui.beesmasBtn = makeBtn(ovCard, "🎄 BEESMAS: OFF", UDim2.new(0, 436, 0, 50), UDim2.new(0, 120, 0, 26), Theme.BtnBase)
-    State._ui.beesmasBtn.TextSize = 8
-    State._ui.beesmasLbl = State._ui.makeStatusBox(ovCard, State.BeesmasStatus, UDim2.new(0, 436, 0, 80), UDim2.new(0, 120, 0, 22), Theme.StatusMint)
-    State._ui.beesmasLbl.TextSize = 8
+    Instance.new("UIPadding", State._ui.beesmasDrawerBtn).PaddingLeft = UDim.new(0, 4)
+    State._ui.beesmasBtn = makeBtn(ovCard, "🎄 BEESMAS: OFF", UDim2.new(0, 456, 0, 50), UDim2.new(0, 100, 0, 26), Theme.BtnBase)
+    State._ui.beesmasBtn.TextSize = 7
+    State._ui.beesmasLbl = State._ui.makeStatusBox(ovCard, State.BeesmasStatus, UDim2.new(0, 456, 0, 80), UDim2.new(0, 100, 0, 22), Theme.StatusMint)
+    State._ui.beesmasLbl.TextSize = 7
 
     State._ui.wWatchLbl   = makeMiniTile(562, 50, "🛡️ WATCH",     Theme.CardStroke)
 
@@ -8537,6 +8976,7 @@ local function refreshUI()
     if State._ui.meteorLbl then State._ui.meteorLbl.Text = State.MeteorStatus end
     if State._ui.fireflyLbl then State._ui.fireflyLbl.Text = State.FireflyStatus end
     if State._ui.viciousLbl then State._ui.viciousLbl.Text = State.ViciousStatus end
+    if State._ui.windyLbl then State._ui.windyLbl.Text = State.WindyStatus end
     if State._ui.memLbl then State._ui.memLbl.Text = State.MemoryStatus end
     if State._ui.beesmasLbl then State._ui.beesmasLbl.Text = State.BeesmasStatus end
     if State._ui.beesmasDrawerBtn then
@@ -8660,6 +9100,9 @@ local function refreshUI()
     if State._ui.viciousBtn then
         syncPill(State._ui.viciousBtn, State.AutoVicious, "⚔️ VICIOUS: ON", "⚔️ VICIOUS: OFF", Theme.AccentViolet, Theme.StatusRose)
     end
+    if State._ui.windyBtn then
+        syncPill(State._ui.windyBtn, State.AutoWindy, "🌪️ WINDY: ON", "🌪️ WINDY: OFF", Theme.AccentViolet, Theme.CardStroke)
+    end
     if State._ui.memBtn then
         syncPill(State._ui.memBtn, State.AutoMemoryMatch, "🧠 MEMORY: ON", "🧠 MEMORY: OFF", Theme.StatusMintDark, Theme.StatusMint)
     end
@@ -8696,6 +9139,7 @@ local function shutdownAll()
     State.AutoMeteor = false
     State.AutoFireflies = false
     State.AutoVicious = false
+    State.AutoWindy = false
     State.AutoBooster = false
     State.AutoMemoryMatch = false
     State.AutoBeesmas = false
@@ -8724,6 +9168,18 @@ local function shutdownAll()
     State._vicious.lootUntil = 0
     State._vicious.wasFighting = false
     State._vicious.model = nil
+    State._windy.busy = false
+    State._windy.field = nil
+    State._windy.targetPos = nil
+    State._windy.prevPos = nil
+    State._windy.isCloud = false
+    State._windy.lootUntil = 0
+    State._windy.lootPos = nil
+    State._windy.lootField = nil
+    State._windy.wasFighting = false
+    State._windy.lastHp = nil
+    State._windy.lastMaxHp = nil
+    State._windy.model = nil
     State._sprinkler.lastField = nil
     State._sprinkler.placedAt = 0
     State._sprinkler.busy = false
@@ -9338,6 +9794,31 @@ if State._ui.viciousBtn then
     end)
 end
 
+if State._ui.windyBtn then
+    State._ui.windyBtn.MouseButton1Click:Connect(function()
+        State.AutoWindy = not State.AutoWindy
+        if not State.AutoWindy then
+            State._windy.busy = false
+            State._windy.field = nil
+            State._windy.targetPos = nil
+            State._windy.prevPos = nil
+            State._windy.isCloud = false
+            State._windy.lootUntil = 0
+            State._windy.lootPos = nil
+            State._windy.lootField = nil
+            State._windy.wasFighting = false
+            State._windy.lastHp = nil
+            State._windy.lastMaxHp = nil
+            State._windy.model = nil
+            State.WindyStatus = "Windy: OFF"
+        else
+            State.WindyStatus = "Windy: Szukam..."
+        end
+        saveConfig(true)
+        refreshUI()
+    end)
+end
+
 if State._ui.memBtn then
     State._ui.memBtn.MouseButton1Click:Connect(function()
         State.AutoMemoryMatch = not State.AutoMemoryMatch
@@ -9475,6 +9956,7 @@ State._watchdog.recover = function()
     State.AutoMeteor = false
     State.AutoFireflies = false
     State.AutoVicious = false
+    State.AutoWindy = false
     State.AutoBooster = false
     State.AutoMemoryMatch = false
     State.AutoBeesmas = false
@@ -9519,6 +10001,18 @@ State._watchdog.recover = function()
     State._vicious.lootUntil = 0
     State._vicious.wasFighting = false
     State._vicious.model = nil
+    State._windy.busy = false
+    State._windy.field = nil
+    State._windy.targetPos = nil
+    State._windy.prevPos = nil
+    State._windy.isCloud = false
+    State._windy.lootUntil = 0
+    State._windy.lootPos = nil
+    State._windy.lootField = nil
+    State._windy.wasFighting = false
+    State._windy.lastHp = nil
+    State._windy.lastMaxHp = nil
+    State._windy.model = nil
     State._sprinkler.lastField = nil
     State._sprinkler.busy = false
     State._booster.busy = false
@@ -9579,6 +10073,7 @@ State._watchdog.recover = function()
     State.MeteorStatus = "Meteor: OFF"
     State.FireflyStatus = "Fireflies: OFF"
     State.ViciousStatus = "Vicious: OFF"
+    State.WindyStatus = "Windy: OFF"
     State.MemoryStatus = "Memory: OFF"
     State.BeesmasStatus = "Beesmas: OFF"
     State.BoosterStatus = "Booster: Skanuję..."
