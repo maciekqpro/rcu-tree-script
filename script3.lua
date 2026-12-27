@@ -1073,7 +1073,6 @@ end
 
 local function findNearestFieldToken(fieldPos, fieldSize, myPos, dangerZones)
     local coll = workspace:FindFirstChild("Collectibles")
-    if not coll then return nil, nil end
 
     local now = os.clock()
     for part, t in pairs(RecentlyTouchedTokens) do
@@ -1087,25 +1086,51 @@ local function findNearestFieldToken(fieldPos, fieldSize, myPos, dangerZones)
     local halfZ = fieldSize.Z * 0.49
     local bestTok, bestPos, bestScore = nil, nil, 1e12
 
-    for _, tok in ipairs(coll:GetChildren()) do
-        if tok:IsA("BasePart") and tok.Transparency < 0.88 and not RecentlyTouchedTokens[tok] then
-            local tp = tok.Position
-            if math.abs(tp.X - fieldPos.X) <= halfX
-                and math.abs(tp.Z - fieldPos.Z) <= halfZ
-                and math.abs(tp.Y - fieldPos.Y) <= 18
-                and not isPosNearDanger(tp, zones) then
-                local tier = State._tokPrio.getTier(tok)
-                if tier < 4 then -- skip useless Honey Tokens & Treats completely
-                    local dx = tp.X - myPos.X
-                    local dz = tp.Z - myPos.Z
+    if coll then
+        for _, tok in ipairs(coll:GetChildren()) do
+            if tok:IsA("BasePart") and tok.Transparency < 0.88 and not RecentlyTouchedTokens[tok] then
+                local tp = tok.Position
+                if math.abs(tp.X - fieldPos.X) <= halfX
+                    and math.abs(tp.Z - fieldPos.Z) <= halfZ
+                    and math.abs(tp.Y - fieldPos.Y) <= 18
+                    and not isPosNearDanger(tp, zones) then
+                    local tier = State._tokPrio.getTier(tok)
+                    if tier < 4 then -- skip useless Honey Tokens & Treats completely
+                        local dx = tp.X - myPos.X
+                        local dz = tp.Z - myPos.Z
+                        local dist = math.sqrt(dx * dx + dz * dz)
+                        -- Weighted score: grab nearby Tier 2/3 tokens on the way instead of crossing the whole field
+                        local pen = (tier == 1) and 0 or ((tier == 2) and 14 or 26)
+                        local score = dist + pen
+                        if score < bestScore then
+                            bestScore = score
+                            bestTok = tok
+                            bestPos = tp
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- Also pop field Bubbles (workspace.Particles.Bubble) with a strong reach bonus so they get popped frequently
+    local parts = workspace:FindFirstChild("Particles")
+    if parts then
+        for _, obj in ipairs(parts:GetChildren()) do
+            if obj:IsA("BasePart") and (obj.Name == "Bubble" or obj.Name:lower():find("bubble", 1, true)) and obj.Transparency < 0.95 and not RecentlyTouchedTokens[obj] then
+                local bp = obj.Position
+                if math.abs(bp.X - fieldPos.X) <= halfX
+                    and math.abs(bp.Z - fieldPos.Z) <= halfZ
+                    and math.abs(bp.Y - fieldPos.Y) <= 22
+                    and not isPosNearDanger(bp, zones) then
+                    local dx = bp.X - myPos.X
+                    local dz = bp.Z - myPos.Z
                     local dist = math.sqrt(dx * dx + dz * dz)
-                    -- Weighted score: grab nearby Tier 2/3 tokens on the way instead of crossing the whole field
-                    local pen = (tier == 1) and 0 or ((tier == 2) and 14 or 26)
-                    local score = dist + pen
+                    local score = dist - 28 -- strongly favors popping Bubbles (+28 vs Tier 1, +42 vs Tier 2, +54 vs Tier 3)
                     if score < bestScore then
                         bestScore = score
-                        bestTok = tok
-                        bestPos = tp
+                        bestTok = obj
+                        bestPos = bp
                     end
                 end
             end
@@ -1142,7 +1167,9 @@ local function dashToFieldToken(tok, fieldPos, fieldSize)
         local pol, cap = getCoreStats()
         if not BusyWithPlanter and State.AutoConvert and cap > 0 and pol >= cap * 0.99 then break end
 
-        local tp = (tok and tok.Parent and tok.Transparency < 0.88) and tok.Position or nil
+        local isBubble = tok and tok.Parent and (tok.Name == "Bubble" or tok.Name:lower():find("bubble", 1, true))
+        local maxTr = isBubble and 0.95 or 0.88
+        local tp = (tok and tok.Parent and tok.Transparency < maxTr) and tok.Position or nil
         if not tp or not isInsideField(tp, fieldPos, fieldSize, 0.50) or isPosNearDanger(tp, zones) then
             if tp and isPosNearDanger(tp, zones) then
                 RecentlyTouchedTokens[tok] = now
@@ -1168,10 +1195,10 @@ local function dashToFieldToken(tok, fieldPos, fieldSize)
         local flatDist = math.sqrt((tp.X - cur.X)^2 + (tp.Z - cur.Z)^2)
         local tokY = (flatDist <= 4.5) and math.clamp(tp.Y + 0.5, standY - 1.0, standY + 3.0) or standY
         local dest = Vector3.new(tp.X, tokY, tp.Z)
-        if flatDist <= 6.0 then
+        if flatDist <= (isBubble and 8.0 or 6.0) then
             State._tokPrio.touchOnce(root, tok)
         end
-        if flatDist <= 2.2 then
+        if flatDist <= (isBubble and 3.8 or 2.2) then
             State._tokPrio.collectTouch(root, hum, tok, dest)
             chained = chained + 1
             local switched = false
