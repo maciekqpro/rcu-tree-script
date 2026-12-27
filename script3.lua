@@ -6521,8 +6521,8 @@ task.spawn(function()
                             zones = State._vicious.getDangerZones(livePos, fPos, fSize)
                         end
                         local curPos = root.Position
-                        -- If wind knockback threw player off the field, break and glide right back inside!
-                        if math.abs(curPos.X - fPos.X) > (fSize.X * 0.56) or math.abs(curPos.Z - fPos.Z) > (fSize.Z * 0.56) or math.abs(curPos.Y - standY) > 16 then
+                        -- Only break back to glide if genuinely knocked far outside the field (no bouncy rubberband!)
+                        if math.abs(curPos.X - fPos.X) > (fSize.X * 0.72 + 12) or math.abs(curPos.Z - fPos.Z) > (fSize.Z * 0.72 + 12) then
                             break
                         end
                         local clrNow = State._vicious.minClearance(curPos, zones)
@@ -6744,14 +6744,12 @@ task.spawn(function()
                     local function addWindHazard(p, forceHazard, parentIsTornado)
                         if not (p and p:IsA("BasePart")) then return end
                         local nm = p.Name:lower()
-                        local isFlatRing = (p.Size.Y <= 2.8) and (math.max(p.Size.X, p.Size.Z) >= 4.0) and (math.max(p.Size.X, p.Size.Z) <= 45.0)
-                            and p.Transparency < 0.90
-                        local isBrightPush = isFlatRing and p.Color and (p.Color.R > 0.72 and p.Color.G > 0.72 and p.Color.B > 0.72)
-                        local matched = forceHazard or isWindName(nm) or isBrightPush
+                        -- Only treat explicitly wind/tornado/warning named parts as hazards (white flowers/snow are NOT hazards!)
+                        local matched = forceHazard or isWindName(nm)
                         if not matched then return end
                         if not forceHazard and nm:find("windy", 1, true) and nm:find("cloud", 1, true) then return end
                         local isTor = parentIsTornado or nm:find("tornado", 1, true) or nm:find("swirl", 1, true) or nm:find("cyclone", 1, true)
-                        if not isTor and not forceHazard and not isBrightPush and p.Transparency >= 0.94 then return end
+                        if not isTor and not forceHazard and p.Transparency >= 0.94 then return end
                         pushZone(p.Position, p.Size.X, p.Size.Z, isTor)
                     end
                     for _, folderName in ipairs({ "Particles", "Happenings", "FlyingEntities" }) do
@@ -6878,36 +6876,42 @@ task.spawn(function()
                 State._windy.lootRing = function()
                     local w = State._windy
                     local center = w.lootPos
-                    if not center and w.lootField then
+                    if w.lootField then
                         local fPos, fSize = getFieldBounds(w.lootField)
-                        if fPos and fSize then center = Vector3.new(fPos.X, getFieldStandY(fPos, fSize), fPos.Z) end
+                        if fPos and fSize then
+                            local groundY = getFieldStandY(fPos, fSize)
+                            center = center and Vector3.new(center.X, groundY, center.Z) or Vector3.new(fPos.X, groundY, fPos.Z)
+                        end
                     end
                     if not center then return end
                     local root, hum = getCharParts()
                     if not (root and hum and hum.Health > 0) then return end
-                    local rem = math.max(0, math.ceil(w.lootUntil - os.clock()))
-                    State.WindyStatus = string.format("🌪️ Dropy poz.%d (%ds)", w.levels, rem)
-                    local zones = State._windy.getDangerZones(nil, nil, nil)
-                    local tok = State._windy.findPriorityDrop(center, 55, zones)
-                    if tok and tok.Parent then
-                        local tp = tok.Position
-                        local dest = Vector3.new(tp.X, tp.Y + 1.8, tp.Z)
-                        local flatDist = (Vector2.new(root.Position.X - dest.X, root.Position.Z - dest.Z)).Magnitude
-                        if flatDist <= 6.0 then
-                            State._tokPrio.touchOnce(root, tok)
-                        end
-                        if flatDist <= 2.4 then
-                            State._tokPrio.collectTouch(root, hum, tok, dest)
+                    while Active and State.AutoWindy and not State.ForceConvert and not BusyWithPlanter and os.clock() < w.lootUntil do
+                        root, hum = getCharParts()
+                        if not (root and hum and hum.Health > 0) then break end
+                        local rem = math.max(0, math.ceil(w.lootUntil - os.clock()))
+                        State.WindyStatus = string.format("🌪️ Dropy poz.%d (%ds)", w.levels, rem)
+                        -- Do NOT filter out drop tokens by wind zones during the post-kill loot window!
+                        local tok = State._windy.findPriorityDrop(center, 65, nil)
+                        if tok and tok.Parent then
+                            local tp = tok.Position
+                            local dest = Vector3.new(tp.X, center.Y, tp.Z)
+                            local flatDist = (Vector2.new(root.Position.X - dest.X, root.Position.Z - dest.Z)).Magnitude
+                            if flatDist <= 6.5 then
+                                State._tokPrio.touchOnce(root, tok)
+                            end
+                            if flatDist <= 2.4 then
+                                State._tokPrio.collectTouch(root, hum, tok, dest)
+                            else
+                                State._tokPrio.stepMove(root, hum, dest, dest, 95)
+                            end
                         else
-                            State._tokPrio.stepMove(root, hum, dest, dest, 95)
+                            local t = os.clock() * 2.8
+                            local oPt = Vector3.new(center.X + math.cos(t) * 18, center.Y, center.Z + math.sin(t) * 18)
+                            State._tokPrio.stepMove(root, hum, oPt, oPt, 95)
                         end
-                    else
-                        -- Circle smoothly around the drop ring so no spawning token is missed
-                        local t = os.clock() * 2.8
-                        local oPt = Vector3.new(center.X + math.cos(t) * 18, center.Y + 1.5, center.Z + math.sin(t) * 18)
-                        State._tokPrio.stepMove(root, hum, oPt, oPt, 95)
+                        RunService.Heartbeat:Wait()
                     end
-                    RunService.Heartbeat:Wait()
                 end
 
                 State._windy.step = function()
@@ -6946,14 +6950,14 @@ task.spawn(function()
 
                     local center = Vector3.new(fPos.X, standY, fPos.Z)
                     local fDist = (Vector2.new(root.Position.X - center.X, root.Position.Z - center.Z)).Magnitude
-                    if fDist > math.max(fSize.X, fSize.Z) * 0.55 + 10 or math.abs(root.Position.Y - standY) > 18 then
-                        State.WindyStatus = "🌪️ Wracam na pole: " .. tostring(w.field)
+                    if fDist > math.max(fSize.X, fSize.Z) * 0.65 + 22 then
+                        State.WindyStatus = "🌪️ Lecę: " .. tostring(w.field)
                         local retPt = w.targetPos and Vector3.new(
                             math.clamp(w.targetPos.X, fPos.X - fSize.X * 0.44, fPos.X + fSize.X * 0.44),
                             standY - 3.2,
                             math.clamp(w.targetPos.Z, fPos.Z - fSize.Z * 0.44, fPos.Z + fSize.Z * 0.44)
                         ) or Vector3.new(fPos.X, standY - 3.2, fPos.Z)
-                        glideToPos(retPt, 160, function() return not State.AutoWindy or BusyWithPlanter or BusyWithQuestAction end)
+                        glideToPos(retPt, 150, function() return not State.AutoWindy or BusyWithPlanter or BusyWithQuestAction end)
                         return
                     end
 
@@ -7021,8 +7025,8 @@ task.spawn(function()
                             zones = State._windy.getDangerZones(livePos, fPos, fSize)
                         end
                         local curPos = root.Position
-                        -- If wind knockback threw player off the field, break and glide right back inside!
-                        if math.abs(curPos.X - fPos.X) > (fSize.X * 0.56) or math.abs(curPos.Z - fPos.Z) > (fSize.Z * 0.56) or math.abs(curPos.Y - standY) > 16 then
+                        -- Only break back to glide if genuinely knocked far outside the field (no bouncy rubberband!)
+                        if math.abs(curPos.X - fPos.X) > (fSize.X * 0.72 + 12) or math.abs(curPos.Z - fPos.Z) > (fSize.Z * 0.72 + 12) then
                             break
                         end
                         local clrNow = State._vicious.minClearance(curPos, zones)
@@ -7059,7 +7063,7 @@ task.spawn(function()
                                     nextPos = (aDiff.Magnitude <= step) and alt or (curPos + aDiff.Unit * step)
                                 end
                             end
-                            State._stepTo(root, hum, nextPos, safeGoal, 4.8)
+                            State._tokPrio.stepMove(root, hum, nextPos, safeGoal, 95)
                         end
                         RunService.Heartbeat:Wait()
                     end
