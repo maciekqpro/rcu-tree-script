@@ -1126,7 +1126,7 @@ local function findNearestFieldToken(fieldPos, fieldSize, myPos, dangerZones)
                     local dx = bp.X - myPos.X
                     local dz = bp.Z - myPos.Z
                     local dist = math.sqrt(dx * dx + dz * dz)
-                    local score = dist - 28 -- strongly favors popping Bubbles (+28 vs Tier 1, +42 vs Tier 2, +54 vs Tier 3)
+                    local score = dist + 20 -- pop nearby Bubbles alongside tokens (between Tier 2 +14 and Tier 3 +26)
                     if score < bestScore then
                         bestScore = score
                         bestTok = obj
@@ -2955,12 +2955,9 @@ local function farmOneCycleOnField(fieldName, statusPrefix)
         State.Status = string.format("⚡ %s%s | Tokeny (%s/%s)", statusPrefix or "", fieldName, formatNum(pol), formatNum(cap))
         dashToFieldToken(tok, fPos, fSize)
     else
-        local t = os.clock() * 2.2
         local rx = math.max(8, fSize.X * 0.34)
         local rz = math.max(8, fSize.Z * 0.34)
         local standY = getFieldStandY(fPos, fSize)
-        local orbitPt = Vector3.new(fPos.X + math.cos(t) * rx, standY, fPos.Z + math.sin(t) * rz)
-        orbitPt = pushPosSafeFromDanger(orbitPt, fPos, fSize, zones)
         State.Status = string.format("🌾 %s%s (%s/%s)", statusPrefix or "", fieldName, formatNum(pol), formatNum(cap))
         local prevT = os.clock()
         local stepEnd = prevT + 0.16
@@ -2971,16 +2968,22 @@ local function farmOneCycleOnField(fieldName, statusPrefix)
             local now = os.clock()
             local dt = math.min(now - prevT, 0.033)
             prevT = now
+            -- Keep moving continuously along the orbit (never stop at a stationary point!)
+            local t = now * 2.2
+            local orbitPt = Vector3.new(fPos.X + math.cos(t) * rx, standY, fPos.Z + math.sin(t) * rz)
+            orbitPt = pushPosSafeFromDanger(orbitPt, fPos, fSize, zones)
             local dVec = Vector3.new(orbitPt.X - rNow.Position.X, 0, orbitPt.Z - rNow.Position.Z)
-            if dVec.Magnitude > 2 then
-                local step = math.min(dVec.Magnitude, math.min(95 * dt, 4.2))
-                local nxt = Vector3.new(rNow.Position.X + dVec.Unit.X * step, standY, rNow.Position.Z + dVec.Unit.Z * step)
-                nxt = pushPosSafeFromDanger(nxt, fPos, fSize, zones)
-                nxt = Vector3.new(nxt.X, standY, nxt.Z)
-                State._stepTo(rNow, hNow, nxt, orbitPt, 4.5)
-            else
-                State._setWalkAnim(hNow, false)
+            if dVec.Magnitude <= 3.0 then
+                t = t + 0.65
+                orbitPt = Vector3.new(fPos.X + math.cos(t) * rx, standY, fPos.Z + math.sin(t) * rz)
+                orbitPt = pushPosSafeFromDanger(orbitPt, fPos, fSize, zones)
+                dVec = Vector3.new(orbitPt.X - rNow.Position.X, 0, orbitPt.Z - rNow.Position.Z)
             end
+            local step = math.min(math.max(dVec.Magnitude, 0.5), math.min(95 * dt, 4.2))
+            local nxt = (dVec.Magnitude > 0.05) and Vector3.new(rNow.Position.X + dVec.Unit.X * step, standY, rNow.Position.Z + dVec.Unit.Z * step) or orbitPt
+            nxt = pushPosSafeFromDanger(nxt, fPos, fSize, zones)
+            nxt = Vector3.new(nxt.X, standY, nxt.Z)
+            State._tokPrio.stepMove(rNow, hNow, nxt, orbitPt, 95)
             RunService.Heartbeat:Wait()
         end
     end
