@@ -6198,6 +6198,59 @@ task.spawn(function()
             if not State._vicious.find then
                 State._vicious.find = function(unlockedBees)
                     local bestField, bestPos, bestThorn, bestModel = nil, nil, false, nil
+                    -- 1. Check WaitingThorn FIRST! When Vicious Bee hasn't been woken up yet,
+                    -- a placeholder model can already exist in workspace.Monsters, which previously caused
+                    -- the bot to dodge 20 studs away from the thorn instead of walking into it!
+                    local particles = workspace:FindFirstChild("Particles")
+                    if particles then
+                        local wts = particles:FindFirstChild("WTs")
+                        if wts then
+                            for _, obj in ipairs(wts:GetChildren()) do
+                                local pos = nil
+                                if obj:IsA("BasePart") then
+                                    pos = obj.Position
+                                elseif obj:IsA("Model") then
+                                    local pp = obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)
+                                    if pp then
+                                        pos = pp.Position
+                                    else
+                                        local okPv, pv = pcall(function() return obj:GetPivot() end)
+                                        if okPv and pv then pos = pv.Position end
+                                    end
+                                end
+                                if pos then
+                                    local fName = getClosestFieldToPos(pos)
+                                    if fName and getFieldUnlockRequirement(fName) <= (unlockedBees or 0) then
+                                        return fName, pos, true, obj
+                                    end
+                                end
+                            end
+                        end
+                        for _, obj in ipairs(particles:GetDescendants()) do
+                            local lowNm = obj.Name:lower()
+                            if (obj.Name == "WaitingThorn" or lowNm:find("waitingthorn", 1, true)) and (obj:IsA("BasePart") or obj:IsA("Model")) then
+                                local pos = nil
+                                if obj:IsA("BasePart") then
+                                    pos = obj.Position
+                                elseif obj:IsA("Model") then
+                                    local pp = obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)
+                                    if pp then
+                                        pos = pp.Position
+                                    else
+                                        local okPv, pv = pcall(function() return obj:GetPivot() end)
+                                        if okPv and pv then pos = pv.Position end
+                                    end
+                                end
+                                if pos then
+                                    local fName = getClosestFieldToPos(pos)
+                                    if fName and getFieldUnlockRequirement(fName) <= (unlockedBees or 0) then
+                                        return fName, pos, true, obj
+                                    end
+                                end
+                            end
+                        end
+                    end
+                    -- 2. Only when no WaitingThorn is present, track the active Rogue Vicious Bee in workspace.Monsters
                     local monsters = workspace:FindFirstChild("Monsters")
                     if monsters then
                         for _, m in ipairs(monsters:GetChildren()) do
@@ -6222,34 +6275,6 @@ task.spawn(function()
                                                 return fName, pos, false, m
                                             end
                                         end
-                                    end
-                                end
-                            end
-                        end
-                    end
-                    local particles = workspace:FindFirstChild("Particles")
-                    if particles then
-                        for _, obj in ipairs(particles:GetDescendants()) do
-                            local lowNm = obj.Name:lower()
-                            local isWtsChild = (obj.Parent and obj.Parent.Name == "WTs" and (obj:IsA("BasePart") or obj:IsA("Model")))
-                            if obj.Name == "WaitingThorn" or lowNm:find("waitingthorn", 1, true) or isWtsChild then
-                                local pos = nil
-                                if obj:IsA("BasePart") then
-                                    pos = obj.Position
-                                elseif obj:IsA("Model") then
-                                    local pp = obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)
-                                    if pp then
-                                        pos = pp.Position
-                                    else
-                                        local okPv, pv = pcall(function() return obj:GetPivot() end)
-                                        if okPv and pv then pos = pv.Position end
-                                    end
-                                end
-                                if pos then
-                                    local fName = getClosestFieldToPos(pos)
-                                    if fName and getFieldUnlockRequirement(fName) <= (unlockedBees or 0) then
-                                        bestField, bestPos, bestThorn, bestModel = fName, pos, true, obj
-                                        break
                                     end
                                 end
                             end
@@ -6453,11 +6478,8 @@ task.spawn(function()
                                 offZ = math.cos(now * 9.0) * 0.9
                             end
                             local targetPt = Vector3.new(standPos.X + offX, touchY, standPos.Z + offZ)
-                            local dVec = Vector3.new(targetPt.X - root.Position.X, targetPt.Y - root.Position.Y, targetPt.Z - root.Position.Z)
-                            local step = math.min(dVec.Magnitude, math.min(120 * dt, 4.2))
-                            local nextPt = (dVec.Magnitude > 0.15) and (root.Position + dVec.Unit * step) or targetPt
-                            State._stepTo(root, hum, nextPt, standPos, 4.2)
-                            pcall(function() hum:MoveTo(standPos) end)
+                            -- Use continuous MoveTo (no zeroVel!) so server registers physical contact with WaitingThorn immediately
+                            State._tokPrio.stepMove(root, hum, targetPt, targetPt, 80)
                             RunService.Heartbeat:Wait()
                         end
                         State._setWalkAnim(hum, false)
