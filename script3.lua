@@ -140,6 +140,7 @@ local State = {
     AutoFireflies     = false,
     AutoVicious       = false,
     AutoWindy         = false,
+    AutoRunes         = false,
     AutoBooster       = true,
     AutoMemoryMatch   = true,
     AutoBeesmas       = false,
@@ -173,6 +174,7 @@ local State = {
     FireflyStatus     = "Fireflies: OFF",
     ViciousStatus     = "Vicious: OFF",
     WindyStatus       = "Windy: OFF",
+    RunesStatus       = "Runes: OFF",
     MemoryStatus      = "Memory: Skanuję...",
     BoosterStatus     = "Booster: Skanuję...",
     BeesmasStatus     = "Beesmas: OFF",
@@ -205,6 +207,7 @@ State._meteor = { busy = false, target = nil, targetPos = nil, field = nil, wait
 State._firefly = { busy = false, field = nil, lootUntil = 0, touchedCount = 0, touched = setmetatable({}, { __mode = "k" }), lastTouchAt = 0 }
 State._vicious = { busy = false, field = nil, targetPos = nil, isThorn = false, kills = 0, lastScanAt = 0, lootUntil = 0, wasFighting = false, model = nil }
 State._windy = { busy = false, field = nil, targetPos = nil, prevPos = nil, isCloud = false, levels = 0, lastHp = nil, lastMaxHp = nil, lootUntil = 0, lootPos = nil, lootField = nil, wasFighting = false, model = nil }
+State._runes = { busy = false, grabbingTop = false, completed = 0 }
 State._booster = {
     busy = false,
     used = 0,
@@ -267,6 +270,11 @@ end
 State._tokPrio = {
     ready = false,
     builtAt = 0,
+    lastHasteAt = 0,
+    hasteIds = {
+        ["1629649299"] = true, -- Haste ability token
+        ["65867881"]   = true, -- Haste classic icon
+    },
     tokCache = setmetatable({}, { __mode = "k" }),
     fails = setmetatable({}, { __mode = "k" }),
     byId = {
@@ -388,19 +396,21 @@ State._tokPrio.touchOnce = function(root, tok)
         pcall(firetouchinterest, torso, tok, 1)
     end
 end
--- Server-synced movement: pure Humanoid:MoveTo on flat ground with safe boosted WalkSpeed (zero CFrame jitter/rollback!)
+-- Server-synced movement: NEVER inflate WalkSpeed beyond server-allowed speed (prevents server hitbox lag & missed tokens when without real Haste x10!)
 State._tokPrio.stepMove = function(root, hum, nextPos, dest, speed)
     if not (root and root.Parent and dest) then return end
     local cur = root.Position
     local dy = math.abs(dest.Y - cur.Y)
     if hum and hum.Parent and dy <= 6.5 then
-        local targetWS = 95
-        if hum.WalkSpeed < targetWS then
-            if not State._tokPrio._savedWS then State._tokPrio._savedWS = hum.WalkSpeed end
-            pcall(function() hum.WalkSpeed = targetWS end)
+        if State.SpeedHaste and State._speed and State._speed.getTarget then
+            local targetWS = State._speed.getTarget(hum)
+            if hum.WalkSpeed < targetWS then
+                if not State._tokPrio._savedWS then State._tokPrio._savedWS = hum.WalkSpeed end
+                pcall(function() hum.WalkSpeed = targetWS end)
+            end
         end
         pcall(function() hum:MoveTo(dest) end)
-        State._setWalkAnim(hum, true, 2.0)
+        State._setWalkAnim(hum, true, 1.5)
         return
     end
     local lookVec = Vector3.new(dest.X - cur.X, 0, dest.Z - cur.Z)
@@ -425,9 +435,30 @@ State._tokPrio.restoreWS = function(hum)
         pcall(function() hum.WalkSpeed = saved end)
     end
 end
+State._tokPrio.isHasteToken = function(tok)
+    if not (tok and tok.Parent) then return false end
+    local fd = tok:FindFirstChild("FrontDecal") or tok:FindFirstChild("BackDecal") or tok:FindFirstChildWhichIsA("Decal")
+    if not (fd and fd:IsA("Decal")) then return false end
+    local id = State._tokPrio.extractId(fd.Texture)
+    return (id and State._tokPrio.hasteIds and State._tokPrio.hasteIds[id]) == true
+end
+State._tokPrio.getPenalty = function(tok, tier, now)
+    if State._tokPrio.isHasteToken(tok) then
+        local age = (now or os.clock()) - (State._tokPrio.lastHasteAt or 0)
+        -- Haste refreshes to 20s: low priority right after grabbing, rises smoothly as timer runs out!
+        if age >= 14.0 then return -12 end -- < 6s left: urgent, save x10 stack!
+        if age >= 10.0 then return 2 end   -- 6-10s left: high priority
+        if age >= 5.0  then return 14 end  -- 10-15s left: medium priority
+        return 32                          -- 15-20s left: just refreshed, grab other tokens
+    end
+    return (tier == 1) and 0 or ((tier == 2) and 14 or 26)
+end
 -- Instant pass-through touch (no CFrame snap, no freeze — lets native server replication sweep cleanly)
 State._tokPrio.collectTouch = function(root, hum, tok, dest, _maxDwell)
     if not (root and root.Parent and tok and tok.Parent) then return false end
+    if State._tokPrio.isHasteToken(tok) then
+        State._tokPrio.lastHasteAt = os.clock()
+    end
     if hum and hum.Parent and dest then
         pcall(function() hum:MoveTo(dest) end)
     end
@@ -505,6 +536,7 @@ local function saveConfig(activeFlag)
             autoFireflies     = State.AutoFireflies == true,
             autoVicious       = State.AutoVicious == true,
             autoWindy         = State.AutoWindy == true,
+            autoRunes         = State.AutoRunes == true,
             autoBooster       = State.AutoBooster == true,
             autoMemoryMatch   = State.AutoMemoryMatch == true,
             autoBeesmas       = State.AutoBeesmas == true,
@@ -554,6 +586,7 @@ local function loadConfig()
     if type(dec.autoFireflies) == "boolean" then State.AutoFireflies = dec.autoFireflies end
     if type(dec.autoVicious) == "boolean" then State.AutoVicious = dec.autoVicious end
     if type(dec.autoWindy) == "boolean" then State.AutoWindy = dec.autoWindy end
+    if type(dec.autoRunes) == "boolean" then State.AutoRunes = dec.autoRunes end
     if type(dec.autoBooster) == "boolean" then State.AutoBooster = dec.autoBooster end
     if type(dec.autoMemoryMatch) == "boolean" then State.AutoMemoryMatch = dec.autoMemoryMatch end
     if type(dec.autoBeesmas) == "boolean" then State.AutoBeesmas = dec.autoBeesmas end
@@ -615,11 +648,11 @@ local PlanterInterruptAt = 0
 local setCollectorActive = function() end
 
 local function isFarmingActive()
-    return State.AutoFarm or State.AutoQuest or BusyWithSprout or PuffState.busy or State._meteor.busy or State._firefly.busy or State._vicious.busy or State._windy.busy or State._bloom.busy
+    return State.AutoFarm or State.AutoQuest or BusyWithSprout or PuffState.busy or State._meteor.busy or State._firefly.busy or State._vicious.busy or State._windy.busy or State._runes.busy or State._bloom.busy
 end
 
 local function isAnyLoopActive()
-    return State.AutoFarm or State.ForceConvert or State.AutoQuest or State.AutoWealthClock or State.AutoPlanters or State.AutoSprout or State.AutoSpecSprout or State.AutoPuffshroom or State.AutoMeteor or State.AutoFireflies or State.AutoVicious or State.AutoWindy or State.AutoBooster or State.AutoMemoryMatch or State.AutoBeesmas or State.AutoBloom or State.BloomsOnField or BusyWithPlanter or BusyWithSprout or PuffState.busy or State._meteor.busy or State._firefly.busy or State._vicious.busy or State._windy.busy or State._booster.busy or State._memory.busy or State._beesmas.busy or State._specSprout.busy or State._bloom.busy or ClaimingHiveNow
+    return State.AutoFarm or State.ForceConvert or State.AutoQuest or State.AutoWealthClock or State.AutoPlanters or State.AutoSprout or State.AutoSpecSprout or State.AutoPuffshroom or State.AutoMeteor or State.AutoFireflies or State.AutoVicious or State.AutoWindy or State.AutoRunes or State.AutoBooster or State.AutoMemoryMatch or State.AutoBeesmas or State.AutoBloom or State.BloomsOnField or BusyWithPlanter or BusyWithSprout or PuffState.busy or State._meteor.busy or State._firefly.busy or State._vicious.busy or State._windy.busy or State._runes.busy or State._booster.busy or State._memory.busy or State._beesmas.busy or State._specSprout.busy or State._bloom.busy or ClaimingHiveNow
 end
 
 -- ============================================================================
@@ -1104,8 +1137,8 @@ local function findNearestFieldToken(fieldPos, fieldSize, myPos, dangerZones)
                         local dx = tp.X - myPos.X
                         local dz = tp.Z - myPos.Z
                         local dist = math.sqrt(dx * dx + dz * dz)
-                        -- Weighted score: grab nearby Tier 2/3 tokens on the way instead of crossing the whole field
-                        local pen = (tier == 1) and 0 or ((tier == 2) and 14 or 26)
+                        -- Weighted score: dynamic Haste timer + grab nearby Tier 2/3 tokens on the way
+                        local pen = State._tokPrio.getPenalty(tok, tier, now)
                         local score = dist + pen
                         if score < bestScore then
                             bestScore = score
@@ -1282,7 +1315,7 @@ local function findNearestAnyToken(myPos, maxDist, dangerZones)
                     local tier = State._tokPrio.getTier(tok)
                     if tier < 4 then -- skip useless Honey Tokens & Treats completely
                         local dist = math.sqrt(d2)
-                        local pen = (tier == 1) and 0 or ((tier == 2) and 14 or 26)
+                        local pen = State._tokPrio.getPenalty(tok, tier, now)
                         local score = dist + pen
                         if score < bestScore then
                             bestScore = score
@@ -6171,6 +6204,8 @@ task.spawn(function()
                 or (State._vicious.lootUntil > 0)
                 or State._windy.busy
                 or (State._windy.lootUntil > 0)
+                or State._runes.grabbingTop
+                or ((State._runes.lootUntil or 0) > 0)
                 or (State._bloom.busy and State._bloom.sweepUntil > 0)
                 or State._sprinkler.busy
                 or State._memory.busy
@@ -7190,6 +7225,400 @@ task.spawn(function()
                 State.WindyStatus = "Windy: OFF"
             end
 
+            -- Priority 2A3: Auto Runes / Field Anomalies (Bamboo Shoots live-scanned; Sunflower Beams & Rose Brambles hooks ready)
+            if not State._runes.stepBamboo then
+                State._runes.getShootPos = function(shoot)
+                    if not shoot then return nil end
+                    local stalk = shoot:FindFirstChild("Stalk") or shoot:FindFirstChildWhichIsA("BasePart", true)
+                    if stalk and stalk:IsA("BasePart") then return stalk.Position end
+                    local okPv, pv = pcall(function() return shoot:GetPivot() end)
+                    if okPv and pv then return pv.Position end
+                    return nil
+                end
+
+                State._runes.stepBamboo = function(bm)
+                    local rn = State._runes
+                    local fPos, fSize = getFieldBounds("Bamboo Field")
+                    if not (fPos and fSize) then return false end
+                    local standY = getFieldStandY(fPos, fSize)
+                    local cols = tonumber(bm:GetAttribute("Columns")) or 4
+                    local colsDone = tonumber(bm:GetAttribute("ColumnsDone")) or 0
+                    local tokenShoot = nil
+                    local pending = {}
+
+                    for _, ch in ipairs(bm:GetChildren()) do
+                        if ch:IsA("Model") and ch.Name:find("BambooShoot", 1, true) then
+                            local isSolid = ch:GetAttribute("Solid") == true
+                            local isTok = ch:GetAttribute("TokenShoot") == true
+                            local need = tonumber(ch:GetAttribute("Need")) or 1
+                            local meter = tonumber(ch:GetAttribute("Meter")) or 0
+                            local col = tonumber(ch:GetAttribute("Column")) or 99
+                            if isTok then tokenShoot = ch end
+                            if not isSolid and meter < need then
+                                table.insert(pending, { obj = ch, col = col, rem = need - meter, need = need, meter = meter })
+                            end
+                        end
+                    end
+
+                    local particles = workspace:FindFirstChild("Particles")
+                    local topTok = particles and particles:FindFirstChild("BambooMinigameToken")
+                    local lockPart = particles and particles:FindFirstChild("BambooMinigameLock")
+                    local readyForTop = topTok and topTok:IsA("BasePart") and (
+                        colsDone >= cols
+                        or (tokenShoot and tokenShoot:GetAttribute("Solid") == true)
+                        or (#pending == 0 and not lockPart)
+                    )
+
+                    if readyForTop then
+                        rn.grabbingTop = true
+                        State.SelectedField = "Bamboo Field"
+                        State.RunesStatus = "🎋 Lecę po główny token!"
+                        State.Status = "🎋 Bamboo Anomaly: lecę po główny token na szczycie!"
+                        local tp = topTok.Position
+                        local okMove = glideToPos(Vector3.new(tp.X, tp.Y - 3.2, tp.Z), 155, function()
+                            return (not Active) or (not State.AutoRunes) or (not topTok.Parent) or (not bm.Parent)
+                        end)
+                        if okMove and topTok.Parent then
+                            local root, hum = getCharParts()
+                            if root and hum and hum.Health > 0 then
+                                setCharNoclip(false)
+                                State._setPlatformStand(hum, false)
+                                local touchEnd = os.clock() + 1.6
+                                while Active and State.AutoRunes and bm.Parent and topTok.Parent and os.clock() < touchEnd do
+                                    root, hum = getCharParts()
+                                    if not (root and hum and hum.Health > 0) then break end
+                                    tp = topTok.Position
+                                    if type(firetouchinterest) == "function" then
+                                        pcall(firetouchinterest, root, topTok, 0)
+                                        pcall(firetouchinterest, root, topTok, 1)
+                                    end
+                                    State._stepTo(root, hum, tp, tp, 4.5)
+                                    RunService.Heartbeat:Wait()
+                                end
+                            end
+                            if not topTok.Parent then
+                                rn.completed = rn.completed + 1
+                                State.RunesStatus = string.format("🎋 Token zebrany! (#%d)", rn.completed)
+                            end
+                        end
+                        rn.grabbingTop = false
+                        return true
+                    end
+
+                    rn.grabbingTop = false
+                    if #pending > 0 then
+                        table.sort(pending, function(a, b)
+                            if a.col ~= b.col then return a.col < b.col end
+                            return a.rem < b.rem
+                        end)
+                        local tgt = pending[1]
+                        local sPos = rn.getShootPos(tgt.obj)
+                        if not sPos then return false end
+                        State.SelectedField = "Bamboo Field"
+                        local root, hum = getCharParts()
+                        if not (root and hum and hum.Health > 0) then return true end
+                        local goal = Vector3.new(sPos.X, standY, sPos.Z)
+                        local fDist = (Vector2.new(root.Position.X - goal.X, root.Position.Z - goal.Z)).Magnitude
+                        State.RunesStatus = string.format("🎋 Kol.%d (%s/%s)", tgt.col, formatNum(tgt.meter), formatNum(tgt.need))
+                        State.Status = string.format("🎋 Bamboo Shoots: Kol.%d (%s/%s)", tgt.col, formatNum(tgt.meter), formatNum(tgt.need))
+                        if not isInsideField(root.Position, fPos, fSize, 0.56) or fDist > 26 then
+                            setCollectorActive(false)
+                            glideToPos(Vector3.new(goal.X, standY - 3.2, goal.Z), 150, function()
+                                return (not Active) or (not State.AutoRunes) or (not bm.Parent) or State.ForceConvert
+                            end)
+                            return true
+                        end
+                        setCollectorActive(true, hum)
+                        local endT = os.clock() + 0.75
+                        local zones = getActiveDangerZones()
+                        while Active and State.AutoRunes and bm.Parent and tgt.obj.Parent and os.clock() < endT do
+                            if tgt.obj:GetAttribute("Solid") == true then break end
+                            local polR, capR = getCoreStats()
+                            if State.AutoConvert and capR > 0 and polR >= capR * 0.99 then break end
+                            root, hum = getCharParts()
+                            if not (root and hum and hum.Health > 0) then break end
+                            local nearTok = select(1, findNearestAnyToken(goal, 18, zones))
+                            if nearTok and nearTok.Parent then
+                                local ntp = nearTok.Position
+                                local ndest = Vector3.new(ntp.X, standY, ntp.Z)
+                                local fd = (Vector2.new(root.Position.X - ndest.X, root.Position.Z - ndest.Z)).Magnitude
+                                if fd <= 6.0 then State._tokPrio.touchOnce(root, nearTok) end
+                                if fd <= 2.4 then
+                                    State._tokPrio.collectTouch(root, hum, nearTok, ndest)
+                                else
+                                    State._tokPrio.stepMove(root, hum, ndest, ndest, 95)
+                                end
+                            else
+                                local ang = os.clock() * 3.0
+                                local oPt = Vector3.new(goal.X + math.cos(ang) * 7, standY, goal.Z + math.sin(ang) * 7)
+                                State._tokPrio.stepMove(root, hum, oPt, oPt, 95)
+                            end
+                            RunService.Heartbeat:Wait()
+                        end
+                        return true
+                    end
+
+                    -- Fallback: circle Bamboo Field waiting for next shoot or top token
+                    farmOneCycleOnField("Bamboo Field", "🎋 RUNA | ")
+                    return true
+                end
+
+                State._runes.stepSunflower = function(sf)
+                    local fPos, fSize = getFieldBounds("Sunflower Field")
+                    if not (fPos and fSize) then return false end
+                    local standY = getFieldStandY(fPos, fSize)
+                    local srvNow = workspace:GetServerTimeNow()
+                    local lvl = tonumber(sf:GetAttribute("Level")) or 1
+                    local need = tonumber(sf:GetAttribute("Need")) or 0
+                    local meter = tonumber(sf:GetAttribute("Meter")) or 0
+                    State.SelectedField = "Sunflower Field"
+                    State.RunesStatus = string.format("🌻 Lvl%d (%s/%s)", lvl, formatNum(meter), formatNum(need))
+                    State.Status = string.format("🌻 Sunflower Beams Lvl %d (%s/%s)", lvl, formatNum(meter), formatNum(need))
+
+                    local root, hum = getCharParts()
+                    if not (root and hum and hum.Health > 0) then return true end
+                    if not isInsideField(root.Position, fPos, fSize, 0.58) then
+                        setCollectorActive(false)
+                        glideToPos(Vector3.new(fPos.X, standY - 3.2, fPos.Z), 150, function()
+                            return (not Active) or (not State.AutoRunes) or (not sf.Parent) or State.ForceConvert
+                        end)
+                        return true
+                    end
+
+                    local function readBeamState(beam)
+                        local on = beam:GetAttribute("On") == true
+                        local dark = beam:GetAttribute("Dark") == true
+                        local rage = tonumber(beam:GetAttribute("Rage")) or 0
+                        local ragePath = tostring(beam:GetAttribute("RagePath") or "")
+                        local redAttr = (beam:GetAttribute("Red") == true) or (beam:GetAttribute("Bad") == true) or (beam:GetAttribute("Evil") == true) or (beam:GetAttribute("Danger") == true)
+                        local big = beam:GetAttribute("Big") == true
+                        local rad = tonumber(beam:GetAttribute("Radius")) or 8.0
+                        local pos = beam:GetAttribute("Pos")
+                        local vel = beam:GetAttribute("Vel")
+                        local at = tonumber(beam:GetAttribute("At"))
+                        local centre = beam:FindFirstChild("Centre")
+                        local centrePart = (centre and centre:IsA("BasePart") and centre) or (centre and centre:IsA("ObjectValue") and centre.Value and centre.Value:IsA("BasePart") and centre.Value) or nil
+                        if typeof(pos) ~= "Vector3" and centrePart then
+                            pos = centrePart.Position
+                        end
+                        if typeof(pos) == "Vector3" and typeof(vel) == "Vector3" and at then
+                            local dt = math.clamp(srvNow - at, 0, 1.0)
+                            pos = Vector3.new(pos.X + vel.X * dt, standY, pos.Z + vel.Z * dt)
+                        elseif typeof(pos) == "Vector3" then
+                            pos = Vector3.new(pos.X, standY, pos.Z)
+                        end
+                        local isBad = dark or redAttr or (rage > 0) or (ragePath ~= "")
+                        if not isBad and centrePart and centrePart.Color then
+                            local c = centrePart.Color
+                            if c.R > 0.65 and c.G < 0.45 and c.B < 0.45 then
+                                isBad = true
+                            end
+                        end
+                        return on, isBad, big, rad, pos
+                    end
+
+                    setCollectorActive(true, hum)
+                    local endT = os.clock() + 0.65
+                    while Active and State.AutoRunes and sf.Parent and sf:GetAttribute("Live") ~= false and sf:GetAttribute("Ending") ~= true and os.clock() < endT do
+                        local polS, capS = getCoreStats()
+                        if State.AutoConvert and capS > 0 and polS >= capS * 0.99 then break end
+                        root, hum = getCharParts()
+                        if not (root and hum and hum.Health > 0) then break end
+                        srvNow = workspace:GetServerTimeNow()
+
+                        local zones = getActiveDangerZones()
+                        local redVisuals = {}
+                        local whiteVisuals = {}
+                        local localVis = workspace:FindFirstChild("Particles") and workspace.Particles:FindFirstChild("SunflowerBeamsAnomalyLocal")
+                        if localVis then
+                            for _, ch in ipairs(localVis:GetChildren()) do
+                                if ch:IsA("BasePart") and ch.Name:find("Circle", 1, true) then
+                                    local bmObj = ch:FindFirstChildWhichIsA("Beam", true)
+                                    local c = nil
+                                    if bmObj and bmObj.Color and bmObj.Color.Keypoints and bmObj.Color.Keypoints[1] then
+                                        c = bmObj.Color.Keypoints[1].Value
+                                    end
+                                    local cPos = Vector3.new(ch.Position.X, standY, ch.Position.Z)
+                                    local beamIdx = ch.Name:match("(%d+)")
+                                    local beamAttrObj = beamIdx and sf:FindFirstChild("Beam" .. beamIdx)
+                                    local rad = (beamAttrObj and tonumber(beamAttrObj:GetAttribute("Radius"))) or 11.0
+                                    if c and c.R > 0.70 and c.G < 0.45 and c.B < 0.45 then
+                                        table.insert(zones, { pos = cPos, r = rad + 6.5 })
+                                        table.insert(redVisuals, { pos = cPos, r = rad + 6.5, idx = beamIdx })
+                                    elseif c and c.R > 0.75 and c.G > 0.75 and c.B > 0.65 then
+                                        table.insert(whiteVisuals, { pos = cPos, r = rad, idx = beamIdx })
+                                    end
+                                end
+                            end
+                        end
+
+                        local bestBeamPos, bestRad, bestScore = nil, 8, -1e9
+                        local curPos = root.Position
+                        for _, ch in ipairs(sf:GetChildren()) do
+                            if ch.Name:find("Beam", 1, true) then
+                                local on, isBad, big, rad, bPos = readBeamState(ch)
+                                if on and bPos then
+                                    local bIdx = ch.Name:match("(%d+)")
+                                    if not isBad then
+                                        for _, rv in ipairs(redVisuals) do
+                                            if (bIdx and rv.idx and bIdx == rv.idx)
+                                                or (Vector2.new(bPos.X - rv.pos.X, bPos.Z - rv.pos.Z)).Magnitude <= (rad + 4.0) then
+                                                isBad = true
+                                                break
+                                            end
+                                        end
+                                    end
+                                    if isBad then
+                                        table.insert(zones, { pos = bPos, r = rad + 6.5 })
+                                    else
+                                        local d = (Vector2.new(curPos.X - bPos.X, curPos.Z - bPos.Z)).Magnitude
+                                        local sc = (big and 60 or 0) + rad * 1.5 - d * 0.8
+                                        if sc > bestScore then
+                                            bestScore = sc
+                                            bestBeamPos = bPos
+                                            bestRad = rad
+                                        end
+                                    end
+                                end
+                            end
+                        end
+
+                        -- Fallback to visual white circles if attribute match was empty
+                        if not bestBeamPos then
+                            for _, wv in ipairs(whiteVisuals) do
+                                if State._vicious.minClearance(wv.pos, zones) >= 0.5 then
+                                    local d = (Vector2.new(curPos.X - wv.pos.X, curPos.Z - wv.pos.Z)).Magnitude
+                                    local sc = wv.r * 1.5 - d * 0.8
+                                    if sc > bestScore then
+                                        bestScore = sc
+                                        bestBeamPos = wv.pos
+                                        bestRad = wv.r
+                                    end
+                                end
+                            end
+                        end
+
+                        if bestBeamPos then
+                            local target = Vector3.new(
+                                math.clamp(bestBeamPos.X, fPos.X - fSize.X * 0.46, fPos.X + fSize.X * 0.46),
+                                standY,
+                                math.clamp(bestBeamPos.Z, fPos.Z - fSize.Z * 0.46, fPos.Z + fSize.Z * 0.46)
+                            )
+                            local nearTok = select(1, findNearestAnyToken(target, math.max(5, bestRad - 1.5), zones))
+                            if nearTok and nearTok.Parent then
+                                local ntp = nearTok.Position
+                                local ndest = Vector3.new(ntp.X, standY, ntp.Z)
+                                local fd = (Vector2.new(curPos.X - ndest.X, curPos.Z - ndest.Z)).Magnitude
+                                if fd <= 6.0 then State._tokPrio.touchOnce(root, nearTok) end
+                                if fd <= 2.4 then
+                                    State._tokPrio.collectTouch(root, hum, nearTok, ndest)
+                                else
+                                    State._tokPrio.stepMove(root, hum, ndest, ndest, 95)
+                                end
+                            else
+                                local safePt = pushPosSafeFromDanger(target, fPos, fSize, zones)
+                                State._tokPrio.stepMove(root, hum, safePt, safePt, 95)
+                            end
+                        else
+                            -- No white beams active right now: hold at the safest spot furthest from all red beams!
+                            local safeWait = Vector3.new(fPos.X, standY, fPos.Z)
+                            local bestClr = -9999
+                            local halfX = fSize.X * 0.44
+                            local halfZ = fSize.Z * 0.44
+                            for x = fPos.X - halfX, fPos.X + halfX, math.max(8, halfX * 2 / 6) do
+                                for z = fPos.Z - halfZ, fPos.Z + halfZ, math.max(8, halfZ * 2 / 6) do
+                                    local cand = Vector3.new(x, standY, z)
+                                    local clr = State._vicious.minClearance(cand, zones)
+                                    if clr > bestClr then
+                                        bestClr = clr
+                                        safeWait = cand
+                                    end
+                                end
+                            end
+                            State._tokPrio.stepMove(root, hum, safeWait, safeWait, 95)
+                        end
+                        RunService.Heartbeat:Wait()
+                    end
+                    return true
+                end
+            end
+
+            if State.AutoRunes and not BusyWithPlanter and not BusyWithQuestAction then
+                if (State._runes.lootUntil or 0) > 0 then
+                    local rem = math.ceil(State._runes.lootUntil - os.clock())
+                    if rem > 0 and State._runes.lootField then
+                        State.RunesStatus = string.format("🌻 Dropy: %s (%ds)", tostring(State._runes.lootField):sub(1, 9), rem)
+                        farmOneCycleOnField(State._runes.lootField, string.format("🌻 Dropy %ds | ", rem))
+                        return
+                    end
+                    State._runes.lootUntil = 0
+                    State._runes.lootField = nil
+                    State._runes.busy = false
+                    State._runes.lastMode = nil
+                    State.SelectedField = State.SavedField or State.SelectedField
+                    State.RunesStatus = string.format("Runes: Szukam... (#%d)", State._runes.completed)
+                end
+                local hFolder = workspace:FindFirstChild("Happenings")
+                local bm = hFolder and hFolder:FindFirstChild("BambooMinigame")
+                local sf = hFolder and hFolder:FindFirstChild("SunflowerBeamsAnomaly")
+                if sf and sf:GetAttribute("Live") ~= false and sf:GetAttribute("Ending") ~= true then
+                    if not State._runes.busy then
+                        State._meteor.busy = false
+                        State._firefly.busy = false
+                        PuffState.busy = false
+                        State._bloom.busy = false
+                        BusyWithSprout = false
+                        SproutState.lootUntil = 0
+                        State._sprinkler.lastField = nil
+                    end
+                    State._runes.busy = true
+                    State._runes.lastMode = "sunflower"
+                    State._runes.grabbingTop = false
+                    State._runes.stepSunflower(sf)
+                    return
+                elseif bm then
+                    if not State._runes.busy then
+                        State._meteor.busy = false
+                        State._firefly.busy = false
+                        PuffState.busy = false
+                        State._bloom.busy = false
+                        BusyWithSprout = false
+                        SproutState.lootUntil = 0
+                        State._sprinkler.lastField = nil
+                    end
+                    State._runes.busy = true
+                    State._runes.lastMode = "bamboo"
+                    State._runes.stepBamboo(bm)
+                    return
+                elseif State._runes.busy and State._runes.lastMode == "sunflower" then
+                    -- Sunflower Beams finished: loot tokens on Sunflower Field for 20 seconds!
+                    State._runes.lastMode = nil
+                    State._runes.completed = (State._runes.completed or 0) + 1
+                    State._runes.lootField = "Sunflower Field"
+                    State._runes.lootUntil = os.clock() + 20.0
+                    State.RunesStatus = "🌻 Dropy: Sunflower (20s)"
+                    farmOneCycleOnField("Sunflower Field", "🌻 Dropy 20s | ")
+                    return
+                elseif State._runes.busy then
+                    State._runes.busy = false
+                    State._runes.lastMode = nil
+                    State._runes.grabbingTop = false
+                    State.SelectedField = State.SavedField or State.SelectedField
+                    State.RunesStatus = string.format("Runes: Szukam... (#%d)", State._runes.completed)
+                else
+                    State.RunesStatus = string.format("Runes: Szukam... (#%d)", State._runes.completed)
+                end
+            elseif not State.AutoRunes then
+                if State._runes.busy or State._runes.grabbingTop or (State._runes.lootUntil or 0) > 0 then
+                    State._runes.busy = false
+                    State._runes.lastMode = nil
+                    State._runes.lootUntil = 0
+                    State._runes.lootField = nil
+                    State._runes.grabbingTop = false
+                end
+                State.RunesStatus = "Runes: OFF"
+            end
+
             -- Priority 2B: Auto Meteor Shower (1 locked circle -> wait impact -> 2s loot -> next circle)
             if State.AutoMeteor and not BusyWithPlanter and not BusyWithQuestAction then
                 local m = State._meteor
@@ -7817,6 +8246,8 @@ task.spawn(function()
             State._windy.lastHp = nil
             State._windy.lastMaxHp = nil
             State._windy.model = nil
+            State._runes.busy = false
+            State._runes.grabbingTop = false
             State._sprinkler.busy = false
             State._booster.busy = false
             State._memory.busy = false
@@ -8633,11 +9064,15 @@ do
     PuffLbl = State._ui.makeStatusBox(puffCard, State.PuffStatus, UDim2.new(0, 0, 0, 60), UDim2.new(1, 0, 0, 32), Theme.CardStroke)
     PuffLbl.TextSize = 9
 
-    local meteorCard = State._ui.makeCard(wp, "☄️ AUTO METEOR", UDim2.new(0, 386, 0, 128), UDim2.new(0, 250, 0, 116), 3)
-    State._ui.meteorBtn = makeBtn(meteorCard, "☄️ AUTO METEOR: OFF", UDim2.new(0, 0, 0, 22), UDim2.new(1, 0, 0, 32), Theme.BtnBase)
-    State._ui.meteorBtn.TextSize = 10
-    State._ui.meteorLbl = State._ui.makeStatusBox(meteorCard, State.MeteorStatus, UDim2.new(0, 0, 0, 60), UDim2.new(1, 0, 0, 32), Theme.StatusAmber)
-    State._ui.meteorLbl.TextSize = 9
+    local meteorCard = State._ui.makeCard(wp, "☄️ METEOR & 🎋 RUNES", UDim2.new(0, 386, 0, 128), UDim2.new(0, 250, 0, 116), 3)
+    State._ui.meteorBtn = makeBtn(meteorCard, "☄️ METEOR: OFF", UDim2.new(0, 0, 0, 22), UDim2.new(0.5, -3, 0, 32), Theme.BtnBase)
+    State._ui.meteorBtn.TextSize = 8
+    State._ui.meteorLbl = State._ui.makeStatusBox(meteorCard, State.MeteorStatus, UDim2.new(0, 0, 0, 60), UDim2.new(0.5, -3, 0, 32), Theme.StatusAmber)
+    State._ui.meteorLbl.TextSize = 8
+    State._ui.runesBtn = makeBtn(meteorCard, "🎋 RUNES: OFF", UDim2.new(0.5, 3, 0, 22), UDim2.new(0.5, -3, 0, 32), Theme.BtnBase)
+    State._ui.runesBtn.TextSize = 8
+    State._ui.runesLbl = State._ui.makeStatusBox(meteorCard, State.RunesStatus, UDim2.new(0.5, 3, 0, 60), UDim2.new(0.5, -3, 0, 32), Theme.StatusMint)
+    State._ui.runesLbl.TextSize = 8
 
     local ovCard = State._ui.makeCard(wp, "⚡ BOOSTER, ✨ FIREFLIES, ⚔️ VICIOUS, 🌪️ WINDY, 🧠 MEMORY & 🎄 BEESMAS", UDim2.new(0, 0, 0, 256), UDim2.new(1, 0, 0, 128), 3)
     State._ui.boosterDrawerBtn = makeBtn(ovCard, "⚡ Tryb: Wszystkie Boostery  ▼", UDim2.new(0, 0, 0, 22), UDim2.new(0, 104, 0, 24), Theme.BtnBase)
@@ -9138,6 +9573,7 @@ local function refreshUI()
     if State._ui.fireflyLbl then State._ui.fireflyLbl.Text = State.FireflyStatus end
     if State._ui.viciousLbl then State._ui.viciousLbl.Text = State.ViciousStatus end
     if State._ui.windyLbl then State._ui.windyLbl.Text = State.WindyStatus end
+    if State._ui.runesLbl then State._ui.runesLbl.Text = State.RunesStatus end
     if State._ui.memLbl then State._ui.memLbl.Text = State.MemoryStatus end
     if State._ui.beesmasLbl then State._ui.beesmasLbl.Text = State.BeesmasStatus end
     if State._ui.beesmasDrawerBtn then
@@ -9264,6 +9700,9 @@ local function refreshUI()
     if State._ui.windyBtn then
         syncPill(State._ui.windyBtn, State.AutoWindy, "🌪️ WINDY: ON", "🌪️ WINDY: OFF", Theme.AccentViolet, Theme.CardStroke)
     end
+    if State._ui.runesBtn then
+        syncPill(State._ui.runesBtn, State.AutoRunes, "🎋 RUNES: ON", "🎋 RUNES: OFF", Theme.StatusMintDark, Theme.StatusMint)
+    end
     if State._ui.memBtn then
         syncPill(State._ui.memBtn, State.AutoMemoryMatch, "🧠 MEMORY: ON", "🧠 MEMORY: OFF", Theme.StatusMintDark, Theme.StatusMint)
     end
@@ -9301,6 +9740,7 @@ local function shutdownAll()
     State.AutoFireflies = false
     State.AutoVicious = false
     State.AutoWindy = false
+    State.AutoRunes = false
     State.AutoBooster = false
     State.AutoMemoryMatch = false
     State.AutoBeesmas = false
@@ -9341,6 +9781,8 @@ local function shutdownAll()
     State._windy.lastHp = nil
     State._windy.lastMaxHp = nil
     State._windy.model = nil
+    State._runes.busy = false
+    State._runes.grabbingTop = false
     State._sprinkler.lastField = nil
     State._sprinkler.placedAt = 0
     State._sprinkler.busy = false
@@ -9827,6 +10269,21 @@ if State._ui.meteorBtn then
     end)
 end
 
+if State._ui.runesBtn then
+    State._ui.runesBtn.MouseButton1Click:Connect(function()
+        State.AutoRunes = not State.AutoRunes
+        if not State.AutoRunes then
+            State._runes.busy = false
+            State._runes.grabbingTop = false
+            State.RunesStatus = "Runes: OFF"
+        else
+            State.RunesStatus = string.format("Runes: Szukam... (#%d)", State._runes.completed or 0)
+        end
+        saveConfig(true)
+        refreshUI()
+    end)
+end
+
 if State._ui.boosterDrawerBtn then
     State._ui.boosterDrawerBtn.MouseButton1Click:Connect(function()
         State.BoosterDrawerOpen = not State.BoosterDrawerOpen
@@ -9971,6 +10428,8 @@ if State._ui.windyBtn then
             State._windy.lastHp = nil
             State._windy.lastMaxHp = nil
             State._windy.model = nil
+    State._runes.busy = false
+    State._runes.grabbingTop = false
             State.WindyStatus = "Windy: OFF"
         else
             State.WindyStatus = "Windy: Szukam..."
@@ -10118,6 +10577,7 @@ State._watchdog.recover = function()
     State.AutoFireflies = false
     State.AutoVicious = false
     State.AutoWindy = false
+    State.AutoRunes = false
     State.AutoBooster = false
     State.AutoMemoryMatch = false
     State.AutoBeesmas = false
@@ -10174,6 +10634,8 @@ State._watchdog.recover = function()
     State._windy.lastHp = nil
     State._windy.lastMaxHp = nil
     State._windy.model = nil
+    State._runes.busy = false
+    State._runes.grabbingTop = false
     State._sprinkler.lastField = nil
     State._sprinkler.busy = false
     State._booster.busy = false
