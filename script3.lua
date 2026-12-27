@@ -6499,6 +6499,10 @@ task.spawn(function()
                             zones = State._vicious.getDangerZones(livePos, fPos, fSize)
                         end
                         local curPos = root.Position
+                        -- If wind knockback threw player off the field, break and glide right back inside!
+                        if math.abs(curPos.X - fPos.X) > (fSize.X * 0.56) or math.abs(curPos.Z - fPos.Z) > (fSize.Z * 0.56) or math.abs(curPos.Y - standY) > 16 then
+                            break
+                        end
                         local clrNow = State._vicious.minClearance(curPos, zones)
 
                         if clrNow < 1.5 or not safeGoal or (now - lastScan) >= 0.25 or State._vicious.minClearance(safeGoal, zones) < 0.2 then
@@ -6587,15 +6591,15 @@ task.spawn(function()
                     v.step()
                     return
                 elseif v.busy and v.wasFighting and v.field then
-                    -- Vicious Bee defeated! Loot tokens on that field for 10 seconds
+                    -- Vicious Bee defeated! Loot tokens on that field for 2 seconds
                     v.kills = v.kills + 1
                     v.wasFighting = false
                     v.model = nil
                     v.targetPos = nil
                     v.isThorn = false
-                    v.lootUntil = os.clock() + 10.0
-                    State.ViciousStatus = string.format("⚔️ Dropy: %s (10s)", tostring(v.field))
-                    farmOneCycleOnField(v.field, "⚔️ Dropy 10s | ")
+                    v.lootUntil = os.clock() + 2.0
+                    State.ViciousStatus = string.format("⚔️ Dropy: %s (2s)", tostring(v.field))
+                    farmOneCycleOnField(v.field, "⚔️ Dropy 2s | ")
                     return
                 elseif v.busy then
                     v.busy = false
@@ -6683,43 +6687,79 @@ task.spawn(function()
                 State._windy.getDangerZones = function(wPos, fPos, fSize)
                     local zones = getActiveDangerZones()
                     if wPos then
-                        table.insert(zones, { pos = wPos, r = 18.0 })
+                        table.insert(zones, { pos = wPos, r = 19.0 })
                     end
-                    local function addWindHazard(p)
-                        if not (p and p:IsA("BasePart")) then return end
-                        if p.Transparency >= 0.94 then return end
-                        local nm = p.Name:lower()
-                        local isHazard = nm:find("tornado", 1, true)
+                    local function isWindName(nm)
+                        return nm:find("tornado", 1, true)
                             or nm:find("wind", 1, true)
                             or nm:find("gust", 1, true)
+                            or nm:find("swirl", 1, true)
+                            or nm:find("cyclone", 1, true)
                             or nm:find("warning", 1, true)
+                            or nm:find("disk", 1, true)
+                            or nm:find("ring", 1, true)
+                            or nm:find("push", 1, true)
+                            or nm:find("blow", 1, true)
+                            or nm:find("knock", 1, true)
+                            or nm:find("wave", 1, true)
                             or nm:find("shock", 1, true)
                             or nm:find("blast", 1, true)
-                        if not isHazard then return end
-                        if nm:find("windy", 1, true) and nm:find("cloud", 1, true) then return end
-                        local pp = p.Position
+                    end
+                    local function pushZone(pp, sizeX, sizeZ, isTornado)
+                        if not pp then return end
                         if fPos and fSize then
-                            if math.abs(pp.X - fPos.X) > (fSize.X * 0.70)
-                                or math.abs(pp.Z - fPos.Z) > (fSize.Z * 0.70)
-                                or math.abs(pp.Y - fPos.Y) > 40 then
+                            if math.abs(pp.X - fPos.X) > (fSize.X * 0.85)
+                                or math.abs(pp.Z - fPos.Z) > (fSize.Z * 0.85)
+                                or math.abs(pp.Y - fPos.Y) > 45 then
                                 return
                             end
                         end
-                        local rad = math.max(p.Size.X, p.Size.Z) * 0.5 + 10.0
-                        rad = math.clamp(rad, 14.0, 28.0)
+                        local baseW = math.max(sizeX or 0, sizeZ or 0)
+                        local rad = baseW * 0.5 + (isTornado and 12.0 or 8.5)
+                        rad = math.clamp(rad, isTornado and 17.0 or 12.0, 30.0)
                         table.insert(zones, { pos = pp, r = rad })
+                    end
+                    local function addWindHazard(p, forceHazard, parentIsTornado)
+                        if not (p and p:IsA("BasePart")) then return end
+                        local nm = p.Name:lower()
+                        local isFlatRing = (p.Size.Y <= 2.8) and (math.max(p.Size.X, p.Size.Z) >= 4.0) and (math.max(p.Size.X, p.Size.Z) <= 45.0)
+                            and p.Transparency < 0.90
+                        local isBrightPush = isFlatRing and p.Color and (p.Color.R > 0.72 and p.Color.G > 0.72 and p.Color.B > 0.72)
+                        local matched = forceHazard or isWindName(nm) or isBrightPush
+                        if not matched then return end
+                        if not forceHazard and nm:find("windy", 1, true) and nm:find("cloud", 1, true) then return end
+                        local isTor = parentIsTornado or nm:find("tornado", 1, true) or nm:find("swirl", 1, true) or nm:find("cyclone", 1, true)
+                        if not isTor and not forceHazard and not isBrightPush and p.Transparency >= 0.94 then return end
+                        pushZone(p.Position, p.Size.X, p.Size.Z, isTor)
                     end
                     for _, folderName in ipairs({ "Particles", "Happenings", "FlyingEntities" }) do
                         local fld = workspace:FindFirstChild(folderName)
                         if fld then
                             for _, ch in ipairs(fld:GetChildren()) do
+                                local cnm = ch.Name:lower()
+                                local cIsTor = cnm:find("tornado", 1, true) or cnm:find("swirl", 1, true) or cnm:find("cyclone", 1, true)
                                 if ch:IsA("BasePart") then
-                                    addWindHazard(ch)
+                                    addWindHazard(ch, false, cIsTor)
                                 elseif ch:IsA("Model") or ch:IsA("Folder") then
-                                    local nm = ch.Name:lower()
-                                    if nm:find("tornado", 1, true) or nm:find("wind", 1, true) or nm:find("gust", 1, true) or nm:find("warning", 1, true) then
+                                    if isWindName(cnm) then
+                                        local addedAny = false
                                         for _, sub in ipairs(ch:GetDescendants()) do
-                                            if sub:IsA("BasePart") then addWindHazard(sub) end
+                                            if sub:IsA("BasePart") then
+                                                addWindHazard(sub, true, cIsTor)
+                                                addedAny = true
+                                            end
+                                        end
+                                        if not addedAny and ch:IsA("Model") then
+                                            local okPv, pv = pcall(function() return ch:GetPivot() end)
+                                            if okPv and pv then
+                                                pushZone(pv.Position, 10, 10, cIsTor)
+                                            end
+                                        end
+                                    else
+                                        for _, sub in ipairs(ch:GetDescendants()) do
+                                            if sub:IsA("BasePart") and isWindName(sub.Name:lower()) then
+                                                addWindHazard(sub, false, false)
+                                            end
                                         end
                                     end
                                 end
@@ -6736,7 +6776,7 @@ task.spawn(function()
                     local bestScore = -999999
                     local stepX = math.max(5, halfX * 2 / 8)
                     local stepZ = math.max(5, halfZ * 2 / 8)
-                    local idealDist = 22.0
+                    local idealDist = 20.5
                     for x = fPos.X - halfX, fPos.X + halfX, stepX do
                         for z = fPos.Z - halfZ, fPos.Z + halfZ, stepZ do
                             local cand = Vector3.new(x, standY, z)
@@ -6759,6 +6799,60 @@ task.spawn(function()
                     return bestPos or Vector3.new(fPos.X, standY, fPos.Z)
                 end
 
+                State._windy.snapshotPreDrops = function()
+                    local w = State._windy
+                    if not w.preDropToks then
+                        w.preDropToks = setmetatable({}, { __mode = "k" })
+                    end
+                    table.clear(w.preDropToks)
+                    local coll = workspace:FindFirstChild("Collectibles")
+                    if coll then
+                        for _, tok in ipairs(coll:GetChildren()) do
+                            if tok:IsA("BasePart") then
+                                w.preDropToks[tok] = true
+                            end
+                        end
+                    end
+                end
+
+                State._windy.findPriorityDrop = function(center, maxDist, zones)
+                    local coll = workspace:FindFirstChild("Collectibles")
+                    if not coll then return nil end
+                    local pre = State._windy.preDropToks
+                    local now = os.clock()
+                    for part, t in pairs(RecentlyTouchedTokens) do
+                        if (now - t) > 0.40 or not part.Parent then
+                            RecentlyTouchedTokens[part] = nil
+                        end
+                    end
+                    local bestTok, bestPrio, bestDist2 = nil, 99, (maxDist or 52) ^ 2
+                    for _, tok in ipairs(coll:GetChildren()) do
+                        if tok:IsA("BasePart") and tok.Transparency < 0.88 and not RecentlyTouchedTokens[tok] then
+                            local tp = tok.Position
+                            if math.abs(tp.Y - center.Y) <= 45 and not isPosNearDanger(tp, zones) then
+                                local dx = tp.X - center.X
+                                local dz = tp.Z - center.Z
+                                local d2 = dx * dx + dz * dz
+                                if d2 <= bestDist2 then
+                                    local fd = tok:FindFirstChild("FrontDecal") or tok:FindFirstChild("BackDecal") or tok:FindFirstChildWhichIsA("Decal")
+                                    local id = (fd and fd:IsA("Decal")) and State._tokPrio.extractId(fd.Texture) or nil
+                                    local isLink = (id == "1629547638")
+                                    local isNewDrop = (pre == nil) or (not pre[tok])
+                                    local tier = State._tokPrio.getTier(tok)
+                                    -- Priority: 1 = Token Link, 2 = NEW Windy Bee drop (not from player's bees before kill), 3 = other non-Tier-4
+                                    local prio = isLink and 1 or ((isNewDrop and tier < 4) and 2 or ((tier < 4) and 3 or 99))
+                                    if prio < 99 and (prio < bestPrio or (prio == bestPrio and d2 < bestDist2)) then
+                                        bestPrio = prio
+                                        bestDist2 = d2
+                                        bestTok = tok
+                                    end
+                                end
+                            end
+                        end
+                    end
+                    return bestTok
+                end
+
                 State._windy.lootRing = function()
                     local w = State._windy
                     local center = w.lootPos
@@ -6772,7 +6866,7 @@ task.spawn(function()
                     local rem = math.max(0, math.ceil(w.lootUntil - os.clock()))
                     State.WindyStatus = string.format("🌪️ Dropy poz.%d (%ds)", w.levels, rem)
                     local zones = State._windy.getDangerZones(nil, nil, nil)
-                    local tok = select(1, findNearestAnyToken(center, 48, zones))
+                    local tok = State._windy.findPriorityDrop(center, 55, zones)
                     if tok and tok.Parent then
                         local tp = tok.Position
                         local dest = Vector3.new(tp.X, tp.Y + 1.8, tp.Z)
@@ -6830,9 +6924,14 @@ task.spawn(function()
 
                     local center = Vector3.new(fPos.X, standY, fPos.Z)
                     local fDist = (Vector2.new(root.Position.X - center.X, root.Position.Z - center.Z)).Magnitude
-                    if fDist > math.max(fSize.X, fSize.Z) * 0.65 + 25 then
-                        State.WindyStatus = "🌪️ Lecę: " .. tostring(w.field)
-                        glideToPos(center, 150, function() return not State.AutoWindy or BusyWithPlanter or BusyWithQuestAction end)
+                    if fDist > math.max(fSize.X, fSize.Z) * 0.55 + 10 or math.abs(root.Position.Y - standY) > 18 then
+                        State.WindyStatus = "🌪️ Wracam na pole: " .. tostring(w.field)
+                        local retPt = w.targetPos and Vector3.new(
+                            math.clamp(w.targetPos.X, fPos.X - fSize.X * 0.44, fPos.X + fSize.X * 0.44),
+                            standY - 3.2,
+                            math.clamp(w.targetPos.Z, fPos.Z - fSize.Z * 0.44, fPos.Z + fSize.Z * 0.44)
+                        ) or Vector3.new(fPos.X, standY - 3.2, fPos.Z)
+                        glideToPos(retPt, 160, function() return not State.AutoWindy or BusyWithPlanter or BusyWithQuestAction end)
                         return
                     end
 
@@ -6878,6 +6977,11 @@ task.spawn(function()
                                 return
                             end
                             w.lastHp, w.lastMaxHp = hp, maxHp
+                            -- Snapshot existing bee tokens while Windy is healthy so lootRing grabs ONLY fresh Windy drops + Token Links!
+                            if maxHp > 0 and (hp / maxHp) >= 0.35 and (os.clock() - (w.lastSnapAt or 0)) >= 1.2 then
+                                w.lastSnapAt = os.clock()
+                                w.snapshotPreDrops()
+                            end
                         end
 
                         local hpPct = (hp and maxHp and maxHp > 0) and math.floor((hp / maxHp) * 100 + 0.5) or -1
@@ -6890,11 +6994,15 @@ task.spawn(function()
                         local now = os.clock()
                         local dt = math.min(now - prevT, 0.033)
                         prevT = now
-                        if (now - lastZoneAt) >= 0.08 then
+                        if (now - lastZoneAt) >= 0.05 then
                             lastZoneAt = now
                             zones = State._windy.getDangerZones(livePos, fPos, fSize)
                         end
                         local curPos = root.Position
+                        -- If wind knockback threw player off the field, break and glide right back inside!
+                        if math.abs(curPos.X - fPos.X) > (fSize.X * 0.56) or math.abs(curPos.Z - fPos.Z) > (fSize.Z * 0.56) or math.abs(curPos.Y - standY) > 16 then
+                            break
+                        end
                         local clrNow = State._vicious.minClearance(curPos, zones)
 
                         if clrNow < 1.5 or not safeGoal or (now - lastScan) >= 0.22 or State._vicious.minClearance(safeGoal, zones) < 0.2 then
@@ -7674,8 +7782,12 @@ task.spawn(function()
             State._setWalkAnim(nil, false)
             task.wait(0.5)
         else
-            -- Hard anti-freeze guard: guarantee EVERY main loop iteration yields (prevents mobile hard-lock on early return!)
-            task.wait(0.03)
+            -- Hard anti-freeze guard: single-frame yield while farming (zero stutter!), 0.03s when idle
+            if isFarmingActive() then
+                RunService.Heartbeat:Wait()
+            else
+                task.wait(0.03)
+            end
         end
     end
 end)
