@@ -7348,12 +7348,28 @@ task.spawn(function()
 
                 State._runes.getShootTopPos = function(shoot)
                     if not shoot then return nil end
+                    local bestX, bestY, bestZ = nil, nil, nil
+                    for _, d in ipairs(shoot:GetDescendants()) do
+                        if d:IsA("BasePart") then
+                            local cf, sz = d.CFrame, d.Size
+                            -- Account for rotated Stalk (e.g. Size = (8.9, 5.0, 54.9)) using world Y half-extent
+                            local halfY = (math.abs(cf.RightVector.Y) * sz.X + math.abs(cf.UpVector.Y) * sz.Y + math.abs(cf.LookVector.Y) * sz.Z) * 0.5
+                            local topY = cf.Position.Y + halfY
+                            if not bestY or topY > bestY then
+                                bestX, bestY, bestZ = cf.Position.X, topY, cf.Position.Z
+                            end
+                        end
+                    end
+                    if bestY then
+                        return Vector3.new(bestX, bestY + 3.5, bestZ)
+                    end
                     local okB, cf, sz = pcall(function() return shoot:GetBoundingBox() end)
                     if okB and cf and sz then
-                        return Vector3.new(cf.Position.X, cf.Position.Y + sz.Y * 0.5 + 2.0, cf.Position.Z)
+                        local halfY = (math.abs(cf.RightVector.Y) * sz.X + math.abs(cf.UpVector.Y) * sz.Y + math.abs(cf.LookVector.Y) * sz.Z) * 0.5
+                        return Vector3.new(cf.Position.X, cf.Position.Y + halfY + 3.5, cf.Position.Z)
                     end
                     local p = State._runes.getShootPos(shoot)
-                    if p then return Vector3.new(p.X, p.Y + 28.0, p.Z) end
+                    if p then return Vector3.new(p.X, p.Y + 30.0, p.Z) end
                     return nil
                 end
 
@@ -7470,28 +7486,29 @@ task.spawn(function()
                         State.RunesStatus = string.format("🎋 Parkour Kol.%d...", nextTop.col)
                         State.Status = string.format("🎋 Bamboo Shoots: lecę na szczyt Kol.%d!", nextTop.col)
                         local tp = nextTop.topPos
-                        local okMove = glideToPos(Vector3.new(tp.X, tp.Y - 3.2, tp.Z), 150, function()
+                        local okMove = glideToPos(tp, 150, function()
                             return (not Active) or (not State.AutoRunes) or (not bm.Parent)
                         end)
                         if okMove then
                             local root, hum = getCharParts()
                             if root and hum and hum.Health > 0 then
-                                setCharNoclip(false)
                                 State._setPlatformStand(hum, false)
                                 local grabEnd = os.clock() + 0.9
                                 local zones = getActiveDangerZones()
                                 while Active and State.AutoRunes and bm.Parent and os.clock() < grabEnd do
                                     root, hum = getCharParts()
                                     if not (root and hum and hum.Health > 0) then break end
-                                    local topDrop = select(1, findNearestAnyToken(tp, 14, zones))
+                                    local topDrop = select(1, findNearestAnyToken(tp, 16, zones))
+                                    local holdPos = tp
                                     if topDrop and topDrop.Parent then
+                                        holdPos = Vector3.new(topDrop.Position.X, math.max(tp.Y, topDrop.Position.Y), topDrop.Position.Z)
                                         State._tokPrio.touchOnce(root, topDrop)
-                                        State._tokPrio.stepMove(root, hum, topDrop.Position, topDrop.Position, 80)
-                                    else
-                                        State._stepTo(root, hum, tp, tp, 4.0)
                                     end
+                                    pcall(function() root.CFrame = CFrame.new(holdPos) end)
+                                    zeroVel(root)
                                     RunService.Heartbeat:Wait()
                                 end
+                                setCharNoclip(false)
                             end
                             visited[nextTop.obj] = true
                         end
@@ -7506,26 +7523,27 @@ task.spawn(function()
                         State.RunesStatus = "🎋 Lecę po główny token!"
                         State.Status = "🎋 Bamboo Anomaly: lecę po główny token na szczycie!"
                         local tp = topTok.Position
-                        local okMove = glideToPos(Vector3.new(tp.X, tp.Y - 3.2, tp.Z), 155, function()
+                        local okMove = glideToPos(Vector3.new(tp.X, tp.Y + 0.5, tp.Z), 155, function()
                             return (not Active) or (not State.AutoRunes) or (not topTok.Parent) or (not bm.Parent)
                         end)
                         if okMove and topTok.Parent then
                             local root, hum = getCharParts()
                             if root and hum and hum.Health > 0 then
-                                setCharNoclip(false)
                                 State._setPlatformStand(hum, false)
                                 local touchEnd = os.clock() + 1.8
                                 while Active and State.AutoRunes and bm.Parent and topTok.Parent and os.clock() < touchEnd do
                                     root, hum = getCharParts()
                                     if not (root and hum and hum.Health > 0) then break end
                                     tp = topTok.Position
+                                    pcall(function() root.CFrame = CFrame.new(tp.X, tp.Y + 0.5, tp.Z) end)
+                                    zeroVel(root)
                                     if type(firetouchinterest) == "function" then
                                         pcall(firetouchinterest, root, topTok, 0)
                                         pcall(firetouchinterest, root, topTok, 1)
                                     end
-                                    State._stepTo(root, hum, tp, tp, 4.5)
                                     RunService.Heartbeat:Wait()
                                 end
+                                setCharNoclip(false)
                             end
                             if not topTok.Parent then
                                 rn.completed = rn.completed + 1
