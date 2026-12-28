@@ -1124,15 +1124,17 @@ local function findNearestFieldToken(fieldPos, fieldSize, myPos, dangerZones)
     local halfZ = fieldSize.Z * 0.49
     local bestTok, bestPos, bestScore = nil, nil, 1e12
 
+    local tokCache = State._tokPrio.tokCache
     if coll then
         for _, tok in ipairs(coll:GetChildren()) do
-            if tok:IsA("BasePart") and tok.Transparency < 0.88 and not RecentlyTouchedTokens[tok] then
+            local cachedTier = tokCache[tok]
+            if cachedTier ~= 4 and not RecentlyTouchedTokens[tok] and tok:IsA("BasePart") and tok.Transparency < 0.88 then
                 local tp = tok.Position
                 if math.abs(tp.X - fieldPos.X) <= halfX
                     and math.abs(tp.Z - fieldPos.Z) <= halfZ
                     and math.abs(tp.Y - fieldPos.Y) <= 18
                     and not isPosNearDanger(tp, zones) then
-                    local tier = State._tokPrio.getTier(tok)
+                    local tier = cachedTier or State._tokPrio.getTier(tok)
                     if tier < 4 then -- skip useless Honey Tokens & Treats completely
                         local dx = tp.X - myPos.X
                         local dz = tp.Z - myPos.Z
@@ -1151,25 +1153,38 @@ local function findNearestFieldToken(fieldPos, fieldSize, myPos, dangerZones)
         end
     end
 
-    -- Also pop field Bubbles (workspace.Particles.Bubble) with a strong reach bonus so they get popped frequently
-    local parts = workspace:FindFirstChild("Particles")
-    if parts then
-        for _, obj in ipairs(parts:GetChildren()) do
-            if obj:IsA("BasePart") and (obj.Name == "Bubble" or obj.Name:lower():find("bubble", 1, true)) and obj.Transparency < 0.95 and not RecentlyTouchedTokens[obj] then
-                local bp = obj.Position
-                if math.abs(bp.X - fieldPos.X) <= halfX
-                    and math.abs(bp.Z - fieldPos.Z) <= halfZ
-                    and math.abs(bp.Y - fieldPos.Y) <= 22
-                    and not isPosNearDanger(bp, zones) then
-                    local dx = bp.X - myPos.X
-                    local dz = bp.Z - myPos.Z
-                    local dist = math.sqrt(dx * dx + dz * dz)
-                    local score = dist + 20 -- pop nearby Bubbles alongside tokens (between Tier 2 +14 and Tier 3 +26)
-                    if score < bestScore then
-                        bestScore = score
-                        bestTok = obj
-                        bestPos = bp
-                    end
+    -- Also pop field Bubbles (workspace.Particles.Bubble) — cached 0.15s to avoid lag during Honeystorm!
+    local tpObj = State._tokPrio
+    local bList = tpObj._bubbleCache
+    if not bList or (now - (tpObj._bubbleCacheAt or 0)) >= 0.15 then
+        bList = {}
+        tpObj._bubbleCache = bList
+        tpObj._bubbleCacheAt = now
+        local parts = workspace:FindFirstChild("Particles")
+        if parts then
+            for _, obj in ipairs(parts:GetChildren()) do
+                if obj.Name == "Bubble" and obj:IsA("BasePart") then
+                    bList[#bList + 1] = obj
+                end
+            end
+        end
+    end
+    for i = 1, #bList do
+        local obj = bList[i]
+        if obj.Parent and obj.Transparency < 0.95 and not RecentlyTouchedTokens[obj] then
+            local bp = obj.Position
+            if math.abs(bp.X - fieldPos.X) <= halfX
+                and math.abs(bp.Z - fieldPos.Z) <= halfZ
+                and math.abs(bp.Y - fieldPos.Y) <= 22
+                and not isPosNearDanger(bp, zones) then
+                local dx = bp.X - myPos.X
+                local dz = bp.Z - myPos.Z
+                local dist = math.sqrt(dx * dx + dz * dz)
+                local score = dist + 20 -- pop nearby Bubbles alongside tokens (between Tier 2 +14 and Tier 3 +26)
+                if score < bestScore then
+                    bestScore = score
+                    bestTok = obj
+                    bestPos = bp
                 end
             end
         end
@@ -1304,15 +1319,17 @@ local function findNearestAnyToken(myPos, maxDist, dangerZones)
     local limit2 = limit * limit
     local bestTok, bestPos, bestScore = nil, nil, 1e12
 
+    local tokCache = State._tokPrio.tokCache
     for _, tok in ipairs(coll:GetChildren()) do
-        if tok:IsA("BasePart") and tok.Transparency < 0.88 and not RecentlyTouchedTokens[tok] then
+        local cachedTier = tokCache[tok]
+        if cachedTier ~= 4 and not RecentlyTouchedTokens[tok] and tok:IsA("BasePart") and tok.Transparency < 0.88 then
             local tp = tok.Position
             if math.abs(tp.Y - myPos.Y) <= 45 and not isPosNearDanger(tp, zones) then
                 local dx = tp.X - myPos.X
                 local dz = tp.Z - myPos.Z
                 local d2 = dx * dx + dz * dz
                 if d2 < limit2 then
-                    local tier = State._tokPrio.getTier(tok)
+                    local tier = cachedTier or State._tokPrio.getTier(tok)
                     if tier < 4 then -- skip useless Honey Tokens & Treats completely
                         local dist = math.sqrt(d2)
                         local pen = State._tokPrio.getPenalty(tok, tier, now)
