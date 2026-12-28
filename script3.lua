@@ -7265,15 +7265,31 @@ task.spawn(function()
                     return nil
                 end
 
+                State._runes.getShootTopPos = function(shoot)
+                    if not shoot then return nil end
+                    local okB, cf, sz = pcall(function() return shoot:GetBoundingBox() end)
+                    if okB and cf and sz then
+                        return Vector3.new(cf.Position.X, cf.Position.Y + sz.Y * 0.5 + 2.0, cf.Position.Z)
+                    end
+                    local p = State._runes.getShootPos(shoot)
+                    if p then return Vector3.new(p.X, p.Y + 28.0, p.Z) end
+                    return nil
+                end
+
                 State._runes.stepBamboo = function(bm)
                     local rn = State._runes
                     local fPos, fSize = getFieldBounds("Bamboo Field")
                     if not (fPos and fSize) then return false end
+                    if rn.bambooRef ~= bm then
+                        rn.bambooRef = bm
+                        rn.bambooVisited = setmetatable({}, { __mode = "k" })
+                    end
+                    local visited = rn.bambooVisited or {}
+                    rn.bambooVisited = visited
+
                     local standY = getFieldStandY(fPos, fSize)
-                    local cols = tonumber(bm:GetAttribute("Columns")) or 4
-                    local colsDone = tonumber(bm:GetAttribute("ColumnsDone")) or 0
-                    local tokenShoot = nil
                     local pending = {}
+                    local doneShoots = {}
 
                     for _, ch in ipairs(bm:GetChildren()) do
                         if ch:IsA("Model") and ch.Name:find("BambooShoot", 1, true) then
@@ -7282,60 +7298,19 @@ task.spawn(function()
                             local need = tonumber(ch:GetAttribute("Need")) or 1
                             local meter = tonumber(ch:GetAttribute("Meter")) or 0
                             local col = tonumber(ch:GetAttribute("Column")) or 99
-                            if isTok then tokenShoot = ch end
+                            local topPos = rn.getShootTopPos(ch)
+                            local topY = topPos and topPos.Y or standY
                             if not isSolid and meter < need then
                                 table.insert(pending, { obj = ch, col = col, rem = need - meter, need = need, meter = meter })
+                            else
+                                table.insert(doneShoots, { obj = ch, col = col, isTok = isTok, topPos = topPos, topY = topY })
                             end
                         end
                     end
 
-                    local particles = workspace:FindFirstChild("Particles")
-                    local topTok = particles and particles:FindFirstChild("BambooMinigameToken")
-                    local lockPart = particles and particles:FindFirstChild("BambooMinigameLock")
-                    local readyForTop = topTok and topTok:IsA("BasePart") and (
-                        colsDone >= cols
-                        or (tokenShoot and tokenShoot:GetAttribute("Solid") == true)
-                        or (#pending == 0 and not lockPart)
-                    )
-
-                    if readyForTop then
-                        rn.grabbingTop = true
-                        State.SelectedField = "Bamboo Field"
-                        State.RunesStatus = "🎋 Lecę po główny token!"
-                        State.Status = "🎋 Bamboo Anomaly: lecę po główny token na szczycie!"
-                        local tp = topTok.Position
-                        local okMove = glideToPos(Vector3.new(tp.X, tp.Y - 3.2, tp.Z), 155, function()
-                            return (not Active) or (not State.AutoRunes) or (not topTok.Parent) or (not bm.Parent)
-                        end)
-                        if okMove and topTok.Parent then
-                            local root, hum = getCharParts()
-                            if root and hum and hum.Health > 0 then
-                                setCharNoclip(false)
-                                State._setPlatformStand(hum, false)
-                                local touchEnd = os.clock() + 1.6
-                                while Active and State.AutoRunes and bm.Parent and topTok.Parent and os.clock() < touchEnd do
-                                    root, hum = getCharParts()
-                                    if not (root and hum and hum.Health > 0) then break end
-                                    tp = topTok.Position
-                                    if type(firetouchinterest) == "function" then
-                                        pcall(firetouchinterest, root, topTok, 0)
-                                        pcall(firetouchinterest, root, topTok, 1)
-                                    end
-                                    State._stepTo(root, hum, tp, tp, 4.5)
-                                    RunService.Heartbeat:Wait()
-                                end
-                            end
-                            if not topTok.Parent then
-                                rn.completed = rn.completed + 1
-                                State.RunesStatus = string.format("🎋 Token zebrany! (#%d)", rn.completed)
-                            end
-                        end
-                        rn.grabbingTop = false
-                        return true
-                    end
-
-                    rn.grabbingTop = false
+                    -- Phase 1: Fill ALL uncompleted shoots strictly in order (Column 1 -> 4, lowest remaining meter first)
                     if #pending > 0 then
+                        rn.grabbingTop = false
                         table.sort(pending, function(a, b)
                             if a.col ~= b.col then return a.col < b.col end
                             return a.rem < b.rem
@@ -7348,8 +7323,8 @@ task.spawn(function()
                         if not (root and hum and hum.Health > 0) then return true end
                         local goal = Vector3.new(sPos.X, standY, sPos.Z)
                         local fDist = (Vector2.new(root.Position.X - goal.X, root.Position.Z - goal.Z)).Magnitude
-                        State.RunesStatus = string.format("🎋 Kol.%d (%s/%s)", tgt.col, formatNum(tgt.meter), formatNum(tgt.need))
-                        State.Status = string.format("🎋 Bamboo Shoots: Kol.%d (%s/%s)", tgt.col, formatNum(tgt.meter), formatNum(tgt.need))
+                        State.RunesStatus = string.format("🎋 Wbijam Kol.%d (%s/%s)", tgt.col, formatNum(tgt.meter), formatNum(tgt.need))
+                        State.Status = string.format("🎋 Bamboo Shoots: Kol.%d (%s/%s) | zostało: %d", tgt.col, formatNum(tgt.meter), formatNum(tgt.need), #pending)
                         if not isInsideField(root.Position, fPos, fSize, 0.56) or fDist > 26 then
                             setCollectorActive(false)
                             glideToPos(Vector3.new(goal.X, standY - 3.2, goal.Z), 150, function()
@@ -7362,6 +7337,9 @@ task.spawn(function()
                         local zones = getActiveDangerZones()
                         while Active and State.AutoRunes and bm.Parent and tgt.obj.Parent and os.clock() < endT do
                             if tgt.obj:GetAttribute("Solid") == true then break end
+                            local mNow = tonumber(tgt.obj:GetAttribute("Meter")) or 0
+                            local nNow = tonumber(tgt.obj:GetAttribute("Need")) or 1
+                            if mNow >= nNow then break end
                             local polR, capR = getCoreStats()
                             if State.AutoConvert and capR > 0 and polR >= capR * 0.99 then break end
                             root, hum = getCharParts()
@@ -7387,7 +7365,98 @@ task.spawn(function()
                         return true
                     end
 
-                    -- Fallback: circle Bamboo Field waiting for next shoot or top token
+                    -- Phase 2: All shoots are filled! Fly across tops from LOWEST to HIGHEST, collecting each token up to the final reward token
+                    local particles = workspace:FindFirstChild("Particles")
+                    local topTok = particles and particles:FindFirstChild("BambooMinigameToken")
+                    local lockPart = particles and particles:FindFirstChild("BambooMinigameLock")
+                    table.sort(doneShoots, function(a, b)
+                        if a.isTok ~= b.isTok then return not a.isTok end
+                        if a.col ~= b.col then return a.col < b.col end
+                        return a.topY < b.topY
+                    end)
+
+                    local nextTop = nil
+                    for _, ds in ipairs(doneShoots) do
+                        if not visited[ds.obj] and ds.topPos then
+                            nextTop = ds
+                            break
+                        end
+                    end
+
+                    if nextTop and not nextTop.isTok then
+                        rn.grabbingTop = true
+                        State.SelectedField = "Bamboo Field"
+                        State.RunesStatus = string.format("🎋 Parkour Kol.%d...", nextTop.col)
+                        State.Status = string.format("🎋 Bamboo Shoots: lecę na szczyt Kol.%d!", nextTop.col)
+                        local tp = nextTop.topPos
+                        local okMove = glideToPos(Vector3.new(tp.X, tp.Y - 3.2, tp.Z), 150, function()
+                            return (not Active) or (not State.AutoRunes) or (not bm.Parent)
+                        end)
+                        if okMove then
+                            local root, hum = getCharParts()
+                            if root and hum and hum.Health > 0 then
+                                setCharNoclip(false)
+                                State._setPlatformStand(hum, false)
+                                local grabEnd = os.clock() + 0.9
+                                local zones = getActiveDangerZones()
+                                while Active and State.AutoRunes and bm.Parent and os.clock() < grabEnd do
+                                    root, hum = getCharParts()
+                                    if not (root and hum and hum.Health > 0) then break end
+                                    local topDrop = select(1, findNearestAnyToken(tp, 14, zones))
+                                    if topDrop and topDrop.Parent then
+                                        State._tokPrio.touchOnce(root, topDrop)
+                                        State._tokPrio.stepMove(root, hum, topDrop.Position, topDrop.Position, 80)
+                                    else
+                                        State._stepTo(root, hum, tp, tp, 4.0)
+                                    end
+                                    RunService.Heartbeat:Wait()
+                                end
+                            end
+                            visited[nextTop.obj] = true
+                        end
+                        rn.grabbingTop = false
+                        return true
+                    end
+
+                    -- Phase 3: Final reward token on top of the highest TokenShoot
+                    if topTok and topTok:IsA("BasePart") and not lockPart then
+                        rn.grabbingTop = true
+                        State.SelectedField = "Bamboo Field"
+                        State.RunesStatus = "🎋 Lecę po główny token!"
+                        State.Status = "🎋 Bamboo Anomaly: lecę po główny token na szczycie!"
+                        local tp = topTok.Position
+                        local okMove = glideToPos(Vector3.new(tp.X, tp.Y - 3.2, tp.Z), 155, function()
+                            return (not Active) or (not State.AutoRunes) or (not topTok.Parent) or (not bm.Parent)
+                        end)
+                        if okMove and topTok.Parent then
+                            local root, hum = getCharParts()
+                            if root and hum and hum.Health > 0 then
+                                setCharNoclip(false)
+                                State._setPlatformStand(hum, false)
+                                local touchEnd = os.clock() + 1.8
+                                while Active and State.AutoRunes and bm.Parent and topTok.Parent and os.clock() < touchEnd do
+                                    root, hum = getCharParts()
+                                    if not (root and hum and hum.Health > 0) then break end
+                                    tp = topTok.Position
+                                    if type(firetouchinterest) == "function" then
+                                        pcall(firetouchinterest, root, topTok, 0)
+                                        pcall(firetouchinterest, root, topTok, 1)
+                                    end
+                                    State._stepTo(root, hum, tp, tp, 4.5)
+                                    RunService.Heartbeat:Wait()
+                                end
+                            end
+                            if not topTok.Parent then
+                                rn.completed = rn.completed + 1
+                                State.RunesStatus = string.format("🎋 Token zebrany! (#%d)", rn.completed)
+                            end
+                        end
+                        rn.grabbingTop = false
+                        return true
+                    end
+
+                    rn.grabbingTop = false
+                    -- Fallback: circle Bamboo Field waiting for next shoot or lock release
                     farmOneCycleOnField("Bamboo Field", "🎋 RUNA | ")
                     return true
                 end
