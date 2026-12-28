@@ -5011,12 +5011,33 @@ State._memory.getReadyAndMinCd = function(stats)
     return ready, (minCd < 999999 and minCd or 0), blockedReason
 end
 
+State._memory.findActiveFrame = function(ml)
+    if not ml then return nil end
+    local best, bestScore = nil, -1
+    for i, d in ipairs(ml:GetDescendants()) do
+        if d.Name == "MemoryMatchFrame" and d:IsA("GuiObject") then
+            local slotCount = 0
+            for _, c in ipairs(d:GetDescendants()) do
+                if c.Name == "MemoryMatchGuiSlot" and c:IsA("GuiObject") then
+                    slotCount = slotCount + 1
+                end
+            end
+            local visBonus = d.Visible and 100000 or 0
+            local score = visBonus + slotCount * 100 + i
+            if score >= bestScore then
+                bestScore = score
+                best = d
+            end
+        end
+    end
+    return best
+end
+
 State._memory.collectGridSlots = function(frame)
     if not frame then return {} end
     local list = {}
     local seenSlot = {}
     local function getTileButton(slot)
-        -- Inner GuiTile's ObjButton is the one connected to OnClick(RegisterTileSelected)
         local innerTile = slot:FindFirstChild("GuiTile", true)
         if innerTile then
             for _, d in ipairs(innerTile:GetDescendants()) do
@@ -5024,9 +5045,19 @@ State._memory.collectGridSlots = function(frame)
                     return d
                 end
             end
+            for _, d in ipairs(innerTile:GetDescendants()) do
+                if d:IsA("GuiButton") and d.Visible then
+                    return d
+                end
+            end
         end
         for _, d in ipairs(slot:GetDescendants()) do
             if d:IsA("GuiButton") and d.Name == "ObjButton" and d.Visible then
+                return d
+            end
+        end
+        for _, d in ipairs(slot:GetDescendants()) do
+            if d:IsA("GuiButton") then
                 return d
             end
         end
@@ -5057,14 +5088,15 @@ State._memory.solveOpenBoard = function(tgtShort)
     local mm = State._memory
     local sg = PG and PG:FindFirstChild("ScreenGui")
     local ml = sg and sg:FindFirstChild("MinigameLayer")
-    local frame = ml and ml:FindFirstChild("MemoryMatchFrame", true)
+    local frame = mm.findActiveFrame(ml)
     if not (ml and ml.Visible and frame) then return 0 end
 
-    -- Wait for TweenPosition (0.5s) + InitBadgeChances (~1.5s) so Grid.InputActive becomes true!
+    -- Wait for TweenPosition (0.5s) + InitBadgeChances (~1.5s) so Grid.InputActive becomes true
     State.MemoryStatus = "🧠 Czekam na start..."
     local slots = {}
     local readyEnd = os.clock() + 5.0
     while Active and State.AutoMemoryMatch and ml.Visible and frame.Parent and os.clock() < readyEnd do
+        frame = mm.findActiveFrame(ml) or frame
         slots = mm.collectGridSlots(frame)
         if #slots >= 4 then
             break
@@ -5073,7 +5105,8 @@ State._memory.solveOpenBoard = function(tgtShort)
     end
     local isNightBoard = tostring(tgtShort or ""):lower():find("night", 1, true) ~= nil
     task.wait(isNightBoard and 2.8 or 2.1)
-    if not (ml.Visible and frame.Parent) then return 0 end
+    frame = mm.findActiveFrame(ml) or frame
+    if not (ml.Visible and frame and frame.Parent) then return 0 end
     slots = mm.collectGridSlots(frame)
     if #slots < 4 then return 0 end
 
@@ -5083,6 +5116,14 @@ State._memory.solveOpenBoard = function(tgtShort)
 
     local evFolder = ReplicatedStorage:FindFirstChild("Events")
     local mmEv = evFolder and evFolder:FindFirstChild("MemoryMatchEvent")
+    local eventsMod = nil
+    if evFolder and evFolder:IsA("ModuleScript") then
+        local okE, mod = pcall(require, evFolder)
+        if okE and type(mod) == "table" and type(mod.ClientCall) == "function" then
+            eventsMod = mod
+        end
+    end
+
     local lastReveal = nil
     local revConn = nil
     if mmEv and mmEv:IsA("RemoteEvent") then
@@ -5101,10 +5142,32 @@ State._memory.solveOpenBoard = function(tgtShort)
     local tried = {}
     local matched = {}
     local pairsFound = 0
+    local totalReveals = 0
     local nextCursor = 1
+    local useDirectRemote = false
 
     local function isBoardAlive()
         return Active and State.AutoMemoryMatch and ml.Visible and frame.Parent ~= nil
+    end
+
+    local function sendSelectRemote(tileIdx)
+        if eventsMod then
+            local okC = pcall(eventsMod.ClientCall, "MemoryMatchEvent", {
+                Action = "SelectTile",
+                TileIndex = tileIdx,
+            })
+            if okC then return true end
+        end
+        if mmEv and mmEv:IsA("RemoteEvent") then
+            local okF = pcall(function()
+                mmEv:FireServer({
+                    Action = "SelectTile",
+                    TileIndex = tileIdx,
+                })
+            end)
+            if okF then return true end
+        end
+        return false
     end
 
     local function waitForReveal(idx, t0, timeoutSec)
@@ -5112,6 +5175,7 @@ State._memory.solveOpenBoard = function(tgtShort)
         while isBoardAlive() and os.clock() < waitEnd do
             if lastReveal and lastReveal.at >= t0 and lastReveal.kind ~= "" then
                 known[idx] = lastReveal.kind
+                totalReveals = totalReveals + 1
                 return lastReveal.kind
             end
             task.wait(0.05)
@@ -5121,13 +5185,26 @@ State._memory.solveOpenBoard = function(tgtShort)
 
     local function revealSlot(idx)
         local entry = slots[idx]
-        if not (entry and entry.btn and entry.btn.Parent and entry.btn.Visible) then return nil end
+        if not (entry and entry.btn and entry.btn.Parent) then return nil end
         local alreadyKnown = known[idx]
         local t0 = os.clock()
         lastReveal = nil
+
+        -- If GUI clicks stopped working on this board (e.g. Night Memory Match), go straight to game's ClientCall
+        if useDirectRemote then
+            sendSelectRemote(idx)
+            if alreadyKnown then
+                tried[idx] = true
+                task.wait(0.25)
+                return alreadyKnown
+            end
+            local gotR = waitForReveal(idx, t0, 1.15)
+            tried[idx] = true
+            return gotR or known[idx]
+        end
+
         if type(firesignal) == "function" then
             pcall(firesignal, entry.btn.MouseButton1Click)
-            pcall(firesignal, entry.btn.Activated)
         else
             clickButtonVim(entry.btn, true)
         end
@@ -5136,29 +5213,29 @@ State._memory.solveOpenBoard = function(tgtShort)
             task.wait(0.25)
             return alreadyKnown
         end
-        -- Wait properly for server RevealTile (avoid double-clicking while WaitingForResponse = true)
-        local got = waitForReveal(idx, t0, 0.90)
-        if got then
-            tried[idx] = true
-            return got
+        local got = waitForReveal(idx, t0, 0.55)
+        if not got and type(firesignal) == "function" and isBoardAlive() then
+            pcall(firesignal, entry.btn.Activated)
+            got = waitForReveal(idx, t0, 0.55)
         end
-        -- Fallback 1: VIM click with GUI inset (if board just finished InitBadgeChances)
-        if isBoardAlive() then
+        if not got and isBoardAlive() then
             clickButtonVim(entry.btn, true)
-            got = waitForReveal(idx, t0, 1.35)
+            got = waitForReveal(idx, t0, 0.80)
         end
-        -- Fallback 2: VIM click without inset (different mobile/PC viewport offset)
         if not got and isBoardAlive() then
             clickButtonVim(entry.btn, false)
-            got = waitForReveal(idx, t0, 1.10)
+            got = waitForReveal(idx, t0, 0.65)
         end
-        if got then
-            tried[idx] = true
-            return got
+        if not got and isBoardAlive() then
+            if sendSelectRemote(idx) then
+                got = waitForReveal(idx, t0, 1.05)
+                if got then
+                    useDirectRemote = true
+                end
+            end
         end
-        -- Only mark tried if board was no longer responding after retries, so we don't freeze forever
         tried[idx] = true
-        return known[idx]
+        return got or known[idx]
     end
 
     local function pickBestKnownPair()
@@ -5280,7 +5357,7 @@ State._memory.solveOpenBoard = function(tgtShort)
     while Active and ml.Visible and os.clock() < closeWait do
         task.wait(0.15)
     end
-    return pairsFound
+    return pairsFound, totalReveals, #slots
 end
 
 State._memory.run = function()
@@ -5360,24 +5437,28 @@ State._memory.run = function()
                     local ml = sg and sg:FindFirstChild("MinigameLayer")
                     local openEnd = os.clock() + 2.2
                     while Active and os.clock() < openEnd do
-                        if ml and ml.Visible and ml:FindFirstChild("MemoryMatchFrame", true) then break end
+                        if ml and ml.Visible and mm.findActiveFrame(ml) then break end
                         task.wait(0.1)
                     end
                     if not (ml and ml.Visible) and ToyEventEv then
                         pcall(function() ToyEventEv:FireServer(tgt.name) end)
                         local openEnd2 = os.clock() + 1.8
                         while Active and os.clock() < openEnd2 do
-                            if ml and ml.Visible and ml:FindFirstChild("MemoryMatchFrame", true) then break end
+                            if ml and ml.Visible and mm.findActiveFrame(ml) then break end
                             task.wait(0.1)
                         end
                     end
 
-                    if ml and ml.Visible and ml:FindFirstChild("MemoryMatchFrame", true) then
-                        local found = mm.solveOpenBoard(tgt.short)
+                    if ml and ml.Visible and mm.findActiveFrame(ml) then
+                        local found, reveals, slotCnt = mm.solveOpenBoard(tgt.short)
                         mm.played = mm.played + 1
                         mm.retryAt[tgt.name] = nil
                         anyPlayed = true
-                        State.MemoryStatus = string.format("✅ %s (%d par)", tgt.short, found)
+                        if (reveals or 0) == 0 then
+                            State.MemoryStatus = string.format("⚠️ %s (0 rev/%d slot)", tgt.short, slotCnt or 0)
+                        else
+                            State.MemoryStatus = string.format("✅ %s (%d par)", tgt.short, found)
+                        end
                         task.wait(0.6)
                     else
                         mm.retryAt[tgt.name] = os.clock() + 180.0
