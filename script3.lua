@@ -5133,14 +5133,6 @@ State._memory.solveOpenBoard = function(tgtShort)
 
     local evFolder = ReplicatedStorage:FindFirstChild("Events")
     local mmEv = evFolder and evFolder:FindFirstChild("MemoryMatchEvent")
-    local eventsMod = nil
-    if evFolder and evFolder:IsA("ModuleScript") then
-        local okE, mod = pcall(require, evFolder)
-        if okE and type(mod) == "table" and type(mod.ClientCall) == "function" then
-            eventsMod = mod
-        end
-    end
-
     local lastReveal = nil
     local revConn = nil
     if mmEv and mmEv:IsA("RemoteEvent") then
@@ -5161,30 +5153,9 @@ State._memory.solveOpenBoard = function(tgtShort)
     local pairsFound = 0
     local totalReveals = 0
     local nextCursor = 1
-    local useDirectRemote = false
 
     local function isBoardAlive()
         return Active and State.AutoMemoryMatch and ml.Visible and frame.Parent ~= nil
-    end
-
-    local function sendSelectRemote(tileIdx)
-        if eventsMod then
-            local okC = pcall(eventsMod.ClientCall, "MemoryMatchEvent", {
-                Action = "SelectTile",
-                TileIndex = tileIdx,
-            })
-            if okC then return true end
-        end
-        if mmEv and mmEv:IsA("RemoteEvent") then
-            local okF = pcall(function()
-                mmEv:FireServer({
-                    Action = "SelectTile",
-                    TileIndex = tileIdx,
-                })
-            end)
-            if okF then return true end
-        end
-        return false
     end
 
     local function waitForReveal(idx, t0, timeoutSec)
@@ -5200,6 +5171,25 @@ State._memory.solveOpenBoard = function(tgtShort)
         return nil
     end
 
+    local function hoverAndClick(btn, useVimFallback)
+        if not (btn and btn.Parent) then return end
+        if VirtualInputMgr then
+            local cx, cy = getGuiClickCenter(btn, true)
+            if cx > 0 and cy > 0 then
+                pcall(function() VirtualInputMgr:SendMouseMoveEvent(cx, cy, game) end)
+            end
+        end
+        if type(firesignal) == "function" then
+            pcall(firesignal, btn.MouseEnter)
+            pcall(firesignal, btn.MouseButton1Down)
+            pcall(firesignal, btn.MouseButton1Click)
+            pcall(firesignal, btn.MouseButton1Up)
+            pcall(firesignal, btn.Activated)
+        elseif useVimFallback then
+            clickButtonVim(btn, true)
+        end
+    end
+
     local function revealSlot(idx)
         local entry = slots[idx]
         if not (entry and entry.btn and entry.btn.Parent) then return nil end
@@ -5207,49 +5197,21 @@ State._memory.solveOpenBoard = function(tgtShort)
         local t0 = os.clock()
         lastReveal = nil
 
-        -- If GUI clicks stopped working on this board (e.g. Night Memory Match), go straight to game's ClientCall
-        if useDirectRemote then
-            sendSelectRemote(idx)
-            if alreadyKnown then
-                tried[idx] = true
-                task.wait(0.25)
-                return alreadyKnown
-            end
-            local gotR = waitForReveal(idx, t0, 1.15)
-            tried[idx] = true
-            return gotR or known[idx]
-        end
-
-        if type(firesignal) == "function" then
-            pcall(firesignal, entry.btn.MouseButton1Click)
-        else
-            clickButtonVim(entry.btn, true)
-        end
+        hoverAndClick(entry.btn, true)
         if alreadyKnown then
             tried[idx] = true
-            task.wait(0.25)
+            task.wait(0.32)
             return alreadyKnown
         end
-        local got = waitForReveal(idx, t0, 0.55)
-        if not got and type(firesignal) == "function" and isBoardAlive() then
-            pcall(firesignal, entry.btn.Activated)
-            got = waitForReveal(idx, t0, 0.55)
-        end
+
+        local got = waitForReveal(idx, t0, 0.85)
         if not got and isBoardAlive() then
             clickButtonVim(entry.btn, true)
-            got = waitForReveal(idx, t0, 0.80)
+            got = waitForReveal(idx, t0, 1.15)
         end
         if not got and isBoardAlive() then
             clickButtonVim(entry.btn, false)
-            got = waitForReveal(idx, t0, 0.65)
-        end
-        if not got and isBoardAlive() then
-            if sendSelectRemote(idx) then
-                got = waitForReveal(idx, t0, 1.05)
-                if got then
-                    useDirectRemote = true
-                end
-            end
+            got = waitForReveal(idx, t0, 0.95)
         end
         tried[idx] = true
         return got or known[idx]
@@ -7533,38 +7495,63 @@ task.spawn(function()
                         return true
                     end
 
-                    -- Phase 3: Final reward token on top of the highest TokenShoot
-                    if topTok and topTok:IsA("BasePart") and not lockPart then
+                    -- Phase 3: Final reward token on top of the last/highest TokenShoot
+                    local tokShootEntry = (nextTop and nextTop.isTok) and nextTop or nil
+                    local tokShootLocked = tokShootEntry and (tokShootEntry.obj:GetAttribute("Locked") == true) or false
+                    local hasTopTok = (topTok and topTok:IsA("BasePart")) == true
+                    local canGrabFinal = (hasTopTok and (not lockPart or not tokShootLocked))
+                        or (tokShootEntry ~= nil and not tokShootLocked)
+                    if canGrabFinal then
                         rn.grabbingTop = true
                         State.SelectedField = "Bamboo Field"
                         State.RunesStatus = "🎋 Lecę po główny token!"
                         State.Status = "🎋 Bamboo Anomaly: lecę po główny token na szczycie!"
-                        local tp = topTok.Position
+                        local tp = hasTopTok and topTok.Position or tokShootEntry.topPos
                         local okMove = glideToPos(Vector3.new(tp.X, tp.Y + 0.5, tp.Z), 155, function()
-                            return (not Active) or (not State.AutoRunes) or (not topTok.Parent) or (not bm.Parent)
+                            return (not Active) or (not State.AutoRunes) or (not bm.Parent)
                         end)
-                        if okMove and topTok.Parent then
+                        if okMove then
                             local root, hum = getCharParts()
                             if root and hum and hum.Health > 0 then
                                 State._setPlatformStand(hum, false)
                                 local touchEnd = os.clock() + 1.8
-                                while Active and State.AutoRunes and bm.Parent and topTok.Parent and os.clock() < touchEnd do
+                                local zones = getActiveDangerZones()
+                                while Active and State.AutoRunes and bm.Parent and os.clock() < touchEnd do
                                     root, hum = getCharParts()
                                     if not (root and hum and hum.Health > 0) then break end
-                                    tp = topTok.Position
-                                    pcall(function() root.CFrame = CFrame.new(tp.X, tp.Y + 0.5, tp.Z) end)
-                                    zeroVel(root)
-                                    if type(firetouchinterest) == "function" then
-                                        pcall(firetouchinterest, root, topTok, 0)
-                                        pcall(firetouchinterest, root, topTok, 1)
+                                    local curTop = particles and particles:FindFirstChild("BambooMinigameToken")
+                                    if curTop and curTop:IsA("BasePart") then
+                                        tp = curTop.Position
+                                        pcall(function() root.CFrame = CFrame.new(tp.X, tp.Y + 0.5, tp.Z) end)
+                                        zeroVel(root)
+                                        if type(firetouchinterest) == "function" then
+                                            pcall(firetouchinterest, root, curTop, 0)
+                                            pcall(firetouchinterest, root, curTop, 1)
+                                        end
+                                    else
+                                        local topDrop = select(1, findNearestAnyToken(tp, 16, zones))
+                                        if topDrop and topDrop.Parent then
+                                            tp = topDrop.Position
+                                            State._tokPrio.touchOnce(root, topDrop)
+                                        end
+                                        pcall(function() root.CFrame = CFrame.new(tp.X, tp.Y + 0.5, tp.Z) end)
+                                        zeroVel(root)
+                                        if hasTopTok and not topTok.Parent then break end
                                     end
                                     RunService.Heartbeat:Wait()
                                 end
                                 setCharNoclip(false)
                             end
-                            if not topTok.Parent then
-                                rn.completed = rn.completed + 1
-                                State.RunesStatus = string.format("🎋 Token zebrany! (#%d)", rn.completed)
+                            if tokShootEntry then
+                                visited[tokShootEntry.obj] = true
+                            end
+                            local stillTok = particles and particles:FindFirstChild("BambooMinigameToken")
+                            if not stillTok or tokShootEntry then
+                                rn.completed = (rn.completed or 0) + 1
+                                rn.lastMode = nil
+                                rn.lootField = "Bamboo Field"
+                                rn.lootUntil = os.clock() + 10.0
+                                State.RunesStatus = "🎋 Dropy: Bamboo (10s)"
                             end
                         end
                         rn.grabbingTop = false
@@ -7761,8 +7748,9 @@ task.spawn(function()
                 if (State._runes.lootUntil or 0) > 0 then
                     local rem = math.ceil(State._runes.lootUntil - os.clock())
                     if rem > 0 and State._runes.lootField then
-                        State.RunesStatus = string.format("🌻 Dropy: %s (%ds)", tostring(State._runes.lootField):sub(1, 9), rem)
-                        farmOneCycleOnField(State._runes.lootField, string.format("🌻 Dropy %ds | ", rem))
+                        local lIcon = (State._runes.lootField == "Bamboo Field") and "🎋" or "🌻"
+                        State.RunesStatus = string.format("%s Dropy: %s (%ds)", lIcon, tostring(State._runes.lootField):sub(1, 9), rem)
+                        farmOneCycleOnField(State._runes.lootField, string.format("%s Dropy %ds | ", lIcon, rem))
                         return
                     end
                     State._runes.lootUntil = 0
@@ -7812,6 +7800,15 @@ task.spawn(function()
                     State._runes.lootUntil = os.clock() + 20.0
                     State.RunesStatus = "🌻 Dropy: Sunflower (20s)"
                     farmOneCycleOnField("Sunflower Field", "🌻 Dropy 20s | ")
+                    return
+                elseif State._runes.busy and State._runes.lastMode == "bamboo" then
+                    -- Bamboo minigame finished: loot tokens on Bamboo Field for 10 seconds!
+                    State._runes.lastMode = nil
+                    State._runes.completed = (State._runes.completed or 0) + 1
+                    State._runes.lootField = "Bamboo Field"
+                    State._runes.lootUntil = os.clock() + 10.0
+                    State.RunesStatus = "🎋 Dropy: Bamboo (10s)"
+                    farmOneCycleOnField("Bamboo Field", "🎋 Dropy 10s | ")
                     return
                 elseif State._runes.busy then
                     State._runes.busy = false
