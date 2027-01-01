@@ -159,6 +159,8 @@ local State = {
     AutoClaimHive     = true,
     SpeedHaste        = false,
     Minimized         = false,
+    MainField         = "Pine Tree Forest",
+    MainFieldDrawerOpen = false,
     SelectedField     = "Pine Tree Forest",
     SavedField        = "Pine Tree Forest",
     DrawerOpen        = false,
@@ -522,6 +524,7 @@ local function saveConfig(activeFlag)
     if type(writefile) ~= "function" then return end
     pcall(function()
         local payload = {
+            mainField         = State.MainField or "Pine Tree Forest",
             selectedField     = State.SavedField or State.SelectedField,
             autoFarm          = State.AutoFarm == true,
             autoConvert       = State.AutoConvert == true,
@@ -567,9 +570,15 @@ local function loadConfig()
     end)
     if not (ok and type(dec) == "table") then return end
 
+    if type(dec.mainField) == "string" and isValidFieldName(dec.mainField) then
+        State.MainField = dec.mainField
+    end
     if type(dec.selectedField) == "string" and isValidFieldName(dec.selectedField) then
         State.SavedField = dec.selectedField
         State.SelectedField = dec.selectedField
+    else
+        State.SavedField = State.MainField or "Pine Tree Forest"
+        State.SelectedField = State.SavedField
     end
     if type(dec.selectedQuestBear) == "string" and isValidBearName(dec.selectedQuestBear) then
         State.SelectedQuestBear = dec.selectedQuestBear
@@ -1109,13 +1118,37 @@ local function pushPosSafeFromDanger(pos, fieldPos, fieldSize, dangerZones)
     return Vector3.new(px, py, pz)
 end
 
-local function findNearestFieldToken(fieldPos, fieldSize, myPos, dangerZones)
+State._tokPrio.getCollectiblesCached = function(now)
+    local tp = State._tokPrio
+    local list = tp._collCache
+    if list and (now - (tp._collCacheAt or 0)) < 0.10 then
+        return list
+    end
+    list = {}
+    tp._collCache = list
+    tp._collCacheAt = now
     local coll = workspace:FindFirstChild("Collectibles")
+    if coll then
+        local tokCache = tp.tokCache
+        for _, tok in ipairs(coll:GetChildren()) do
+            local ct = tokCache[tok]
+            if ct ~= 4 and tok:IsA("BasePart") then
+                list[#list + 1] = tok
+            end
+        end
+    end
+    return list
+end
 
+local function findNearestFieldToken(fieldPos, fieldSize, myPos, dangerZones)
     local now = os.clock()
-    for part, t in pairs(RecentlyTouchedTokens) do
-        if (now - t) > 0.40 or not part.Parent then
-            RecentlyTouchedTokens[part] = nil
+    local tpObj = State._tokPrio
+    if (now - (tpObj._rtCleanAt or 0)) >= 0.25 then
+        tpObj._rtCleanAt = now
+        for part, t in pairs(RecentlyTouchedTokens) do
+            if (now - t) > 0.40 or not part.Parent then
+                RecentlyTouchedTokens[part] = nil
+            end
         end
     end
 
@@ -1124,39 +1157,37 @@ local function findNearestFieldToken(fieldPos, fieldSize, myPos, dangerZones)
     local halfZ = fieldSize.Z * 0.49
     local bestTok, bestPos, bestScore = nil, nil, 1e12
 
-    local tokCache = State._tokPrio.tokCache
-    if coll then
-        for _, tok in ipairs(coll:GetChildren()) do
-            local cachedTier = tokCache[tok]
-            if cachedTier ~= 4 and not RecentlyTouchedTokens[tok] and tok:IsA("BasePart") and tok.Transparency < 0.88 then
-                local tp = tok.Position
-                if math.abs(tp.X - fieldPos.X) <= halfX
-                    and math.abs(tp.Z - fieldPos.Z) <= halfZ
-                    and math.abs(tp.Y - fieldPos.Y) <= 18
-                    and not isPosNearDanger(tp, zones) then
-                    local tier = cachedTier or State._tokPrio.getTier(tok)
-                    if tier < 4 then -- skip useless Honey Tokens & Treats completely
-                        local dx = tp.X - myPos.X
-                        local dz = tp.Z - myPos.Z
-                        local dist = math.sqrt(dx * dx + dz * dz)
-                        -- Weighted score: dynamic Haste timer + grab nearby Tier 2/3 tokens on the way
-                        local pen = State._tokPrio.getPenalty(tok, tier, now)
-                        local score = dist + pen
-                        if score < bestScore then
-                            bestScore = score
-                            bestTok = tok
-                            bestPos = tp
-                        end
+    local tokCache = tpObj.tokCache
+    local cList = tpObj.getCollectiblesCached(now)
+    for i = 1, #cList do
+        local tok = cList[i]
+        local cachedTier = tokCache[tok]
+        if cachedTier ~= 4 and tok.Parent and not RecentlyTouchedTokens[tok] and tok.Transparency < 0.88 then
+            local tp = tok.Position
+            if math.abs(tp.X - fieldPos.X) <= halfX
+                and math.abs(tp.Z - fieldPos.Z) <= halfZ
+                and math.abs(tp.Y - fieldPos.Y) <= 18
+                and not isPosNearDanger(tp, zones) then
+                local tier = cachedTier or tpObj.getTier(tok)
+                if tier < 4 then -- skip useless Honey Tokens & Treats completely
+                    local dx = tp.X - myPos.X
+                    local dz = tp.Z - myPos.Z
+                    local dist = math.sqrt(dx * dx + dz * dz)
+                    local pen = tpObj.getPenalty(tok, tier, now)
+                    local score = dist + pen
+                    if score < bestScore then
+                        bestScore = score
+                        bestTok = tok
+                        bestPos = tp
                     end
                 end
             end
         end
     end
 
-    -- Also pop field Bubbles (workspace.Particles.Bubble) — cached 0.15s to avoid lag during Honeystorm!
-    local tpObj = State._tokPrio
+    -- Also pop field Bubbles (workspace.Particles.Bubble) — cached 0.20s to avoid lag during Honeystorm!
     local bList = tpObj._bubbleCache
-    if not bList or (now - (tpObj._bubbleCacheAt or 0)) >= 0.15 then
+    if not bList or (now - (tpObj._bubbleCacheAt or 0)) >= 0.20 then
         bList = {}
         tpObj._bubbleCache = bList
         tpObj._bubbleCacheAt = now
@@ -1304,13 +1335,14 @@ end
 
 -- Nearest token anywhere around the player (ignores field boundaries, avoids mobs)
 local function findNearestAnyToken(myPos, maxDist, dangerZones)
-    local coll = workspace:FindFirstChild("Collectibles")
-    if not coll then return nil, nil end
-
     local now = os.clock()
-    for part, t in pairs(RecentlyTouchedTokens) do
-        if (now - t) > 0.40 or not part.Parent then
-            RecentlyTouchedTokens[part] = nil
+    local tpObj = State._tokPrio
+    if (now - (tpObj._rtCleanAt or 0)) >= 0.25 then
+        tpObj._rtCleanAt = now
+        for part, t in pairs(RecentlyTouchedTokens) do
+            if (now - t) > 0.40 or not part.Parent then
+                RecentlyTouchedTokens[part] = nil
+            end
         end
     end
 
@@ -1319,20 +1351,22 @@ local function findNearestAnyToken(myPos, maxDist, dangerZones)
     local limit2 = limit * limit
     local bestTok, bestPos, bestScore = nil, nil, 1e12
 
-    local tokCache = State._tokPrio.tokCache
-    for _, tok in ipairs(coll:GetChildren()) do
+    local tokCache = tpObj.tokCache
+    local cList = tpObj.getCollectiblesCached(now)
+    for i = 1, #cList do
+        local tok = cList[i]
         local cachedTier = tokCache[tok]
-        if cachedTier ~= 4 and not RecentlyTouchedTokens[tok] and tok:IsA("BasePart") and tok.Transparency < 0.88 then
+        if cachedTier ~= 4 and tok.Parent and not RecentlyTouchedTokens[tok] and tok.Transparency < 0.88 then
             local tp = tok.Position
             if math.abs(tp.Y - myPos.Y) <= 45 and not isPosNearDanger(tp, zones) then
                 local dx = tp.X - myPos.X
                 local dz = tp.Z - myPos.Z
                 local d2 = dx * dx + dz * dz
                 if d2 < limit2 then
-                    local tier = cachedTier or State._tokPrio.getTier(tok)
+                    local tier = cachedTier or tpObj.getTier(tok)
                     if tier < 4 then -- skip useless Honey Tokens & Treats completely
                         local dist = math.sqrt(d2)
-                        local pen = State._tokPrio.getPenalty(tok, tier, now)
+                        local pen = tpObj.getPenalty(tok, tier, now)
                         local score = dist + pen
                         if score < bestScore then
                             bestScore = score
@@ -2902,76 +2936,60 @@ end)
 -- ============================================================================
 -- FARMING / MONSTER HUNTING / QUEST ORCHESTRATOR LOOP
 -- ============================================================================
--- Auto Sprinkler: place 3 sprinklers ONCE per session on Pine Tree Forest only (until rejoin/re-execute)
-State._sprinkler.place3 = function(fieldName, fPos, fSize)
+-- Auto Sprinkler: place 1 sprinkler (e.g. Supreme Saturator) at the CENTER of the field
+-- Runs only for Auto Quest, Auto Sprout, Auto Runes, and returning to Main Field (Auto Farm)
+State._sprinkler.place3 = function(fieldName, fPos, fSize, allowAnyMode)
     local sp = State._sprinkler
-    if sp.busy or sp.placedOnce or not State.AutoSprinkler or not (fPos and fSize) then return end
-    if fieldName ~= "Pine Tree Forest" then return end
+    if sp.busy or not State.AutoSprinkler or not (fPos and fSize) then return end
+    if sp.lastField == fieldName then return end
+    if not allowAnyMode and (BusyWithQuestAction or BusyWithPlanter) then return end
     sp.busy = true
-    sp.lastField = fieldName
-    sp.placedAt = os.clock()
-    local placedNow = 0
-    local rx = math.max(6, fSize.X * 0.40)
-    local rz = math.max(6, fSize.Z * 0.40)
     local standY = getFieldStandY(fPos, fSize)
+    local centerPt = Vector3.new(fPos.X, standY, fPos.Z)
+    local placedOk = false
     pcall(function()
-        for i = 0, 3 do
-            if not (Active and State.AutoSprinkler and isFarmingActive()) or State.ForceConvert or BusyWithQuestAction or BusyWithPlanter then
-                break
-            end
-            local ang = (i * 2 * math.pi) / 4 + (math.pi / 4)
-            local pt = Vector3.new(fPos.X + math.cos(ang) * rx, standY, fPos.Z + math.sin(ang) * rz)
-            pt = Vector3.new(
-                math.clamp(pt.X, fPos.X - fSize.X * 0.45, fPos.X + fSize.X * 0.45),
-                standY,
-                math.clamp(pt.Z, fPos.Z - fSize.Z * 0.45, fPos.Z + fSize.Z * 0.45)
-            )
-            State.Status = string.format("🚿 Sprinkler %d/4 -> %s", i + 1, tostring(fieldName))
-            local moveEnd = os.clock() + 2.2
-            local prevT = os.clock()
-            while Active and os.clock() < moveEnd do
-                local rNow, hNow = getCharParts()
-                if not (rNow and hNow and hNow.Health > 0) then break end
-                local d2d = (Vector2.new(rNow.Position.X - pt.X, rNow.Position.Z - pt.Z)).Magnitude
-                if d2d <= 2.5 then break end
-                local now = os.clock()
-                local dt = math.min(now - prevT, 0.033)
-                prevT = now
-                local dVec = Vector3.new(pt.X - rNow.Position.X, 0, pt.Z - rNow.Position.Z)
-                local step = math.min(dVec.Magnitude, math.min(142 * dt, 4.7))
-                State._stepTo(rNow, hNow, Vector3.new(rNow.Position.X + dVec.Unit.X * step, standY, rNow.Position.Z + dVec.Unit.Z * step), pt, 4.8)
-                RunService.Heartbeat:Wait()
-            end
+        State.Status = "🚿 Sprinkler (środek) -> " .. tostring(fieldName)
+        local moveEnd = os.clock() + 2.4
+        local prevT = os.clock()
+        while Active and State.AutoSprinkler and not State.ForceConvert and not BusyWithPlanter and os.clock() < moveEnd do
             local rNow, hNow = getCharParts()
-            if rNow and hNow and hNow.Health > 0 then
-                State._setWalkAnim(hNow, false)
-                State._setPlatformStand(hNow, false)
-                zeroVel(rNow)
-                task.wait(0.15)
-                if PlayerActivesEv then
-                    pcall(function()
-                        PlayerActivesEv:FireServer({ ["Name"] = "Sprinkler Builder" })
+            if not (rNow and hNow and hNow.Health > 0) then break end
+            local d2d = (Vector2.new(rNow.Position.X - centerPt.X, rNow.Position.Z - centerPt.Z)).Magnitude
+            if d2d <= 2.5 then break end
+            local now = os.clock()
+            local dt = math.min(now - prevT, 0.033)
+            prevT = now
+            local dVec = Vector3.new(centerPt.X - rNow.Position.X, 0, centerPt.Z - rNow.Position.Z)
+            local step = math.min(dVec.Magnitude, math.min(142 * dt, 4.7))
+            State._stepTo(rNow, hNow, Vector3.new(rNow.Position.X + dVec.Unit.X * step, standY, rNow.Position.Z + dVec.Unit.Z * step), centerPt, 4.8)
+            RunService.Heartbeat:Wait()
+        end
+        local rNow, hNow = getCharParts()
+        if rNow and hNow and hNow.Health > 0 then
+            State._setWalkAnim(hNow, false)
+            State._setPlatformStand(hNow, false)
+            zeroVel(rNow)
+            task.wait(0.15)
+            if PlayerActivesEv then
+                pcall(function()
+                    PlayerActivesEv:FireServer({ ["Name"] = "Sprinkler Builder" })
+                end)
+            elseif VirtualInputMgr then
+                pcall(function()
+                    VirtualInputMgr:SendKeyEvent(true, Enum.KeyCode.One, false, game)
+                    task.delay(0.06, function()
+                        if VirtualInputMgr then
+                            pcall(function() VirtualInputMgr:SendKeyEvent(false, Enum.KeyCode.One, false, game) end)
+                        end
                     end)
-                elseif VirtualInputMgr then
-                    pcall(function()
-                        VirtualInputMgr:SendKeyEvent(true, Enum.KeyCode.One, false, game)
-                        task.delay(0.06, function()
-                            if VirtualInputMgr then
-                                pcall(function() VirtualInputMgr:SendKeyEvent(false, Enum.KeyCode.One, false, game) end)
-                            end
-                        end)
-                    end)
-                end
-                sp.count = sp.count + 1
-                placedNow = placedNow + 1
+                end)
             end
-            if i < 3 then
-                task.wait(1.6)
-            end
+            sp.count = sp.count + 1
+            placedOk = true
         end
     end)
-    if placedNow >= 4 then
-        sp.placedOnce = true
+    if placedOk then
+        sp.lastField = fieldName
     end
     sp.placedAt = os.clock()
     sp.busy = false
@@ -3003,7 +3021,11 @@ local function farmOneCycleOnField(fieldName, statusPrefix)
     end
 
     setCollectorActive(true, hum)
-    if State.AutoSprinkler and not State._sprinkler.busy and not State._sprinkler.placedOnce and fieldName == "Pine Tree Forest" and not BusyWithQuestAction and not BusyWithPlanter then
+    local isSprinklerAllowedMode = BusyWithSprout
+        or (State._runes and State._runes.busy)
+        or (State.AutoQuest and not PuffState.busy and not State._meteor.busy and not State._firefly.busy and not State._bloom.busy and not State._vicious.busy and not State._windy.busy)
+        or (State.AutoFarm and fieldName == (State.SavedField or State.MainField or State.SelectedField) and not PuffState.busy and not State._meteor.busy and not State._firefly.busy and not State._bloom.busy and not State._vicious.busy and not State._windy.busy)
+    if State.AutoSprinkler and isSprinklerAllowedMode and not State._sprinkler.busy and State._sprinkler.lastField ~= fieldName and not BusyWithQuestAction and not BusyWithPlanter then
         State._sprinkler.place3(fieldName, fPos, fSize)
     end
     local pol, cap = getCoreStats()
@@ -3029,12 +3051,16 @@ local function farmOneCycleOnField(fieldName, statusPrefix)
         local standY = getFieldStandY(fPos, fSize)
         State.Status = string.format("🌾 %s%s (%s/%s)", statusPrefix or "", fieldName, formatNum(pol), formatNum(cap))
         local prevT = os.clock()
+        local lastTokChk = prevT
         local stepEnd = prevT + 0.35
         while Active and isFarmingActive() and not State.ForceConvert and not BusyWithQuestAction and os.clock() < stepEnd do
-            if State.CollectTokens and findNearestFieldToken(fPos, fSize, root.Position, zones) then break end
             local rNow, hNow = getCharParts()
             if not (rNow and hNow) then break end
             local now = os.clock()
+            if State.CollectTokens and (now - lastTokChk) >= 0.08 then
+                lastTokChk = now
+                if findNearestFieldToken(fPos, fSize, rNow.Position, zones) then break end
+            end
             local dt = math.min(now - prevT, 0.033)
             prevT = now
             -- Keep moving continuously along a fast circle inside the field (never stop!)
@@ -6369,25 +6395,29 @@ task.spawn(function()
                                 end
                             end
                         end
-                        for _, obj in ipairs(particles:GetDescendants()) do
-                            local lowNm = obj.Name:lower()
-                            if (obj.Name == "WaitingThorn" or lowNm:find("waitingthorn", 1, true)) and (obj:IsA("BasePart") or obj:IsA("Model")) then
-                                local pos = nil
-                                if obj:IsA("BasePart") then
-                                    pos = obj.Position
-                                elseif obj:IsA("Model") then
-                                    local pp = obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)
-                                    if pp then
-                                        pos = pp.Position
-                                    else
-                                        local okPv, pv = pcall(function() return obj:GetPivot() end)
-                                        if okPv and pv then pos = pv.Position end
+                        local nowV = os.clock()
+                        if (nowV - (State._vicious._descScanAt or 0)) >= 1.5 then
+                            State._vicious._descScanAt = nowV
+                            for _, obj in ipairs(particles:GetDescendants()) do
+                                local lowNm = obj.Name:lower()
+                                if (obj.Name == "WaitingThorn" or lowNm:find("waitingthorn", 1, true)) and (obj:IsA("BasePart") or obj:IsA("Model")) then
+                                    local pos = nil
+                                    if obj:IsA("BasePart") then
+                                        pos = obj.Position
+                                    elseif obj:IsA("Model") then
+                                        local pp = obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)
+                                        if pp then
+                                            pos = pp.Position
+                                        else
+                                            local okPv, pv = pcall(function() return obj:GetPivot() end)
+                                            if okPv and pv then pos = pv.Position end
+                                        end
                                     end
-                                end
-                                if pos then
-                                    local fName = getClosestFieldToPos(pos)
-                                    if fName and getFieldUnlockRequirement(fName) <= (unlockedBees or 0) then
-                                        return fName, pos, true, obj
+                                    if pos then
+                                        local fName = getClosestFieldToPos(pos)
+                                        if fName and getFieldUnlockRequirement(fName) <= (unlockedBees or 0) then
+                                            return fName, pos, true, obj
+                                        end
                                     end
                                 end
                             end
@@ -7409,6 +7439,9 @@ task.spawn(function()
                             return true
                         end
                         setCollectorActive(true, hum)
+                        if State.AutoSprinkler and not State._sprinkler.busy and State._sprinkler.lastField ~= "Bamboo Field" then
+                            State._sprinkler.place3("Bamboo Field", fPos, fSize, true)
+                        end
                         local endT = os.clock() + 0.75
                         local zones = getActiveDangerZones()
                         while Active and State.AutoRunes and bm.Parent and tgt.obj.Parent and os.clock() < endT do
@@ -7619,6 +7652,9 @@ task.spawn(function()
                     end
 
                     setCollectorActive(true, hum)
+                    if State.AutoSprinkler and not State._sprinkler.busy and State._sprinkler.lastField ~= "Sunflower Field" then
+                        State._sprinkler.place3("Sunflower Field", fPos, fSize, true)
+                    end
                     local endT = os.clock() + 0.65
                     while Active and State.AutoRunes and sf.Parent and sf:GetAttribute("Live") ~= false and sf:GetAttribute("Ending") ~= true and os.clock() < endT do
                         local polS, capS = getCoreStats()
@@ -8080,7 +8116,8 @@ task.spawn(function()
                             SproutState.field = nil
                             SproutState.lootUntil = 0
                             State.SproutStatus = "Sprouty: Szukam..."
-                            State.SelectedField = State.SavedField or State.SelectedField
+                            State._sprinkler.lastField = nil
+                            State.SelectedField = State.SavedField or State.MainField or State.SelectedField
                         else
                             State.SproutStatus = string.format("🌱 Dropy: %s (%ds)", tostring(SproutState.field), rem)
                             farmOneCycleOnField(SproutState.field, string.format("🌱 Dropy %ds | ", rem))
@@ -8100,6 +8137,7 @@ task.spawn(function()
                         SproutState.field = spField
                         SproutState.lootUntil = 0
                         BusyWithSprout = true
+                        State._sprinkler.lastField = nil
                         State.SproutStatus = "🌱 Biję: " .. tostring(spField)
                         farmOneCycleOnField(spField, "🌱 SPROUT | ")
                         return
@@ -8306,8 +8344,9 @@ task.spawn(function()
                             ActiveSubTask = nil
                             lastQuestScan = 0
                         else
-                            local waitField = (getFieldUnlockRequirement("Pine Tree Forest") <= unlocked)
-                                and "Pine Tree Forest"
+                            local mfQ = State.MainField or "Pine Tree Forest"
+                            local waitField = (getFieldUnlockRequirement(mfQ) <= unlocked)
+                                and mfQ
                                 or (State.SavedField or getFieldForColor(nil, unlocked))
                             local m = math.floor(minCd / 60)
                             local s = math.floor(minCd % 60)
@@ -8857,6 +8896,7 @@ State._ui.setMinimized = function(minimize)
         State.BloomDrawerOpen = false
         State.BoosterDrawerOpen = false
         State.BeesmasDrawerOpen = false
+        State.MainFieldDrawerOpen = false
         local tw = State._ui.tween(MainScale, Theme.TweenFast, { Scale = State._ui.targetScale * 0.88 })
         task.delay(Theme.TweenFast, function()
             if Main and Main.Parent then Main.Visible = false end
@@ -9187,10 +9227,15 @@ do
         Instance.new("UICorner", accentBar).CornerRadius = UDim.new(1, 0)
     end
 
-    DrawerBtn = makeBtn(farmCard, "🗺️ Kraina: Pine Tree Forest  ▼", UDim2.new(0, 0, 0, 102), UDim2.new(1, 0, 0, 32), Theme.BtnBase)
-    DrawerBtn.TextSize = 10
+    DrawerBtn = makeBtn(farmCard, "🗺️ Kraina: Pine Tree Forest  ▼", UDim2.new(0, 0, 0, 102), UDim2.new(0.58, -3, 0, 32), Theme.BtnBase)
+    DrawerBtn.TextSize = 9
     DrawerBtn.TextXAlignment = Enum.TextXAlignment.Left
-    Instance.new("UIPadding", DrawerBtn).PaddingLeft = UDim.new(0, 10)
+    Instance.new("UIPadding", DrawerBtn).PaddingLeft = UDim.new(0, 8)
+
+    State._ui.mainFieldBtn = makeBtn(farmCard, "🎯 Main: Pine Tree Forest  ▼", UDim2.new(0.58, 3, 0, 102), UDim2.new(0.42, -3, 0, 32), Theme.BtnBase)
+    State._ui.mainFieldBtn.TextSize = 8
+    State._ui.mainFieldBtn.TextXAlignment = Enum.TextXAlignment.Left
+    Instance.new("UIPadding", State._ui.mainFieldBtn).PaddingLeft = UDim.new(0, 6)
 
     FarmBtn = makeBtn(farmCard, "🌾 AUTO FARM: OFF", UDim2.new(0, 0, 0, 140), UDim2.new(1, 0, 0, 42), Theme.BtnBase)
     FarmBtn.TextSize = 12
@@ -9410,6 +9455,37 @@ for i, f in ipairs(FIELDS) do
     b.TextXAlignment = Enum.TextXAlignment.Left
     b.ZIndex = 41
     FieldBtns[f.name] = { btn = b, tag = f.tag }
+end
+
+do
+    local mfDrawer = Instance.new("ScrollingFrame")
+    mfDrawer.Size = UDim2.new(0, 260, 0, 224)
+    mfDrawer.Position = UDim2.new(0, 124, 0, 212)
+    mfDrawer.BackgroundColor3 = Theme.GlassDrawer
+    mfDrawer.BackgroundTransparency = Theme.DrawerTrans
+    mfDrawer.BorderSizePixel = 0
+    mfDrawer.ScrollBarThickness = 5
+    mfDrawer.ScrollBarImageColor3 = Theme.StatusMint
+    mfDrawer.CanvasSize = UDim2.new(0, 0, 0, #FIELDS * 28 + 10)
+    mfDrawer.Visible = false
+    mfDrawer.Active = true
+    mfDrawer.ZIndex = 41
+    mfDrawer.Parent = Main
+    Instance.new("UICorner", mfDrawer).CornerRadius = UDim.new(0, Theme.RadiusCard)
+    local s = Instance.new("UIStroke", mfDrawer)
+    s.Color = Theme.StatusMint
+    s.Thickness = 1.2
+    s.Transparency = 0.45
+    local mfBtns = {}
+    for i, f in ipairs(FIELDS) do
+        local b = makeBtn(mfDrawer, string.format("  [%s] %s", f.tag, f.name), UDim2.new(0, 8, 0, 6 + (i - 1) * 28), UDim2.new(1, -20, 0, 24), Theme.BtnBase)
+        b.TextSize = 10
+        b.TextXAlignment = Enum.TextXAlignment.Left
+        b.ZIndex = 42
+        mfBtns[f.name] = { btn = b, tag = f.tag }
+    end
+    State._ui.mainFieldDrawerFrame = mfDrawer
+    State._ui.mainFieldBtns = mfBtns
 end
 
 local BearDrawerFrame = Instance.new("ScrollingFrame")
@@ -9842,6 +9918,19 @@ local function refreshUI()
             sel and Theme.AccentHover or Theme.BtnHover,
             Theme.CardStroke, sel and 0.30 or 0.78)
     end
+    if State._ui.mainFieldBtn and State._ui.mainFieldDrawerFrame then
+        local mfName = State.MainField or "Pine Tree Forest"
+        State._ui.mainFieldBtn.Text = string.format("🎯 Main: %s  %s", mfName:sub(1, 14), State.MainFieldDrawerOpen and "▲" or "▼")
+        State._ui.mainFieldDrawerFrame.Visible = State.MainFieldDrawerOpen
+        for name, info in pairs(State._ui.mainFieldBtns) do
+            local sel = (mfName == name)
+            info.btn.Text = string.format(" %s [%s] %s", sel and "●" or " ", info.tag, name)
+            State._ui.setBtnTheme(info.btn, sel and "on" or "off",
+                sel and Theme.StatusMintDark or Theme.BtnBase,
+                sel and Theme.AccentHover or Theme.BtnHover,
+                Theme.StatusMint, sel and 0.30 or 0.78)
+        end
+    end
 
     BearDrawerBtn.Text = string.format("🐻 Miś: %s  %s", State.SelectedQuestBear, State.BearDrawerOpen and "▲" or "▼")
     BearDrawerFrame.Visible = State.BearDrawerOpen
@@ -10033,6 +10122,7 @@ if State._perf.ui.farmTabBtn then
         State.BloomDrawerOpen = false
         State.BoosterDrawerOpen = false
         State.BeesmasDrawerOpen = false
+        State.MainFieldDrawerOpen = false
         refreshUI()
     end)
 end
@@ -10044,6 +10134,7 @@ if State._perf.ui.worldTabBtn then
         State.BloomDrawerOpen = false
         State.BoosterDrawerOpen = false
         State.BeesmasDrawerOpen = false
+        State.MainFieldDrawerOpen = false
         refreshUI()
     end)
 end
@@ -10055,6 +10146,7 @@ if State._perf.ui.perfTabBtn then
         State.BloomDrawerOpen = false
         State.BoosterDrawerOpen = false
         State.BeesmasDrawerOpen = false
+        State.MainFieldDrawerOpen = false
         pcall(State._perf.tick, true)
         refreshUI()
     end)
@@ -10069,7 +10161,7 @@ end
 
 DrawerBtn.MouseButton1Click:Connect(function()
     State.DrawerOpen = not State.DrawerOpen
-    if State.DrawerOpen then State.BearDrawerOpen = false; State.BloomDrawerOpen = false end
+    if State.DrawerOpen then State.BearDrawerOpen = false; State.BloomDrawerOpen = false; State.MainFieldDrawerOpen = false end
     refreshUI()
 end)
 
@@ -10078,10 +10170,31 @@ for name, info in pairs(FieldBtns) do
         State.SavedField = name
         State.SelectedField = name
         State.DrawerOpen = false
+        State._sprinkler.lastField = nil
         State.Status = "🗺️ Wybrano krainę: " .. name
         saveConfig(true)
         refreshUI()
     end)
+end
+
+if State._ui.mainFieldBtn and State._ui.mainFieldBtns then
+    State._ui.mainFieldBtn.MouseButton1Click:Connect(function()
+        State.MainFieldDrawerOpen = not State.MainFieldDrawerOpen
+        if State.MainFieldDrawerOpen then State.DrawerOpen = false; State.BearDrawerOpen = false; State.BloomDrawerOpen = false end
+        refreshUI()
+    end)
+    for name, info in pairs(State._ui.mainFieldBtns) do
+        info.btn.MouseButton1Click:Connect(function()
+            State.MainField = name
+            State.SavedField = name
+            State.SelectedField = name
+            State.MainFieldDrawerOpen = false
+            State._sprinkler.lastField = nil
+            State.Status = "🎯 Ustawiono Main Field: " .. name
+            saveConfig(true)
+            refreshUI()
+        end)
+    end
 end
 
 BearDrawerBtn.MouseButton1Click:Connect(function()
@@ -10891,8 +11004,9 @@ State._watchdog.recover = function()
     task.wait(1.2)
     if not Active then return end
 
-    State.SavedField = "Pine Tree Forest"
-    State.SelectedField = "Pine Tree Forest"
+    local mfWd = State.MainField or "Pine Tree Forest"
+    State.SavedField = mfWd
+    State.SelectedField = mfWd
     State.AutoAttach = true
     State.AutoFarm = true
     State.AutoPlanters = true
@@ -10932,7 +11046,7 @@ State._watchdog.recover = function()
     if State._planterCache then
         table.clear(State._planterCache.foreign)
     end
-    State.Status = "🔄 Watchdog #" .. tostring(wd.resets) .. ": wznowiono Pine Tree Forest"
+    State.Status = "🔄 Watchdog #" .. tostring(wd.resets) .. ": wznowiono " .. tostring(State.MainField or "Pine Tree Forest")
     pcall(saveConfig, true)
     pcall(refreshUI)
 end
