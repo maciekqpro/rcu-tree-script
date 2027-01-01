@@ -158,6 +158,7 @@ local State = {
     AutoAttach        = true,
     AutoClaimHive     = true,
     SpeedHaste        = false,
+    LowFpsOpt         = false,
     Minimized         = false,
     MainField         = "Pine Tree Forest",
     MainFieldDrawerOpen = false,
@@ -554,6 +555,7 @@ local function saveConfig(activeFlag)
             autoAttach        = State.AutoAttach == true,
             autoClaimHive     = State.AutoClaimHive == true,
             speedHaste        = State.SpeedHaste == true,
+            lowFpsOpt         = State.LowFpsOpt == true,
             minimized         = State.Minimized == true,
             activeSession     = (activeFlag ~= false),
             ts                = os.time(),
@@ -628,6 +630,7 @@ local function loadConfig()
     if type(dec.autoAttach) == "boolean" then State.AutoAttach = dec.autoAttach end
     if type(dec.autoClaimHive) == "boolean" then State.AutoClaimHive = dec.autoClaimHive end
     if type(dec.speedHaste) == "boolean" then State.SpeedHaste = dec.speedHaste end
+    if type(dec.lowFpsOpt) == "boolean" then State.LowFpsOpt = dec.lowFpsOpt end
     if type(dec.minimized) == "boolean" then State.Minimized = dec.minimized end
 
     local fresh = (os.time() - (tonumber(dec.ts) or 0)) < 7200
@@ -9237,8 +9240,11 @@ do
     State._ui.mainFieldBtn.TextXAlignment = Enum.TextXAlignment.Left
     Instance.new("UIPadding", State._ui.mainFieldBtn).PaddingLeft = UDim.new(0, 6)
 
-    FarmBtn = makeBtn(farmCard, "🌾 AUTO FARM: OFF", UDim2.new(0, 0, 0, 140), UDim2.new(1, 0, 0, 42), Theme.BtnBase)
-    FarmBtn.TextSize = 12
+    FarmBtn = makeBtn(farmCard, "🌾 AUTO FARM: OFF", UDim2.new(0, 0, 0, 140), UDim2.new(0.68, -3, 0, 42), Theme.BtnBase)
+    FarmBtn.TextSize = 11
+
+    State._ui.optBtn = makeBtn(farmCard, "⚡ OPT 30FPS: OFF", UDim2.new(0.68, 3, 0, 140), UDim2.new(0.32, -3, 0, 42), Theme.BtnBase)
+    State._ui.optBtn.TextSize = 9
 
     -- Card 2 (Top Right Narrower): Quick Actions
     local quickCard = State._ui.makeCard(dash, "⚙️ QUICK ACTIONS", UDim2.new(0, 386, 0, 0), UDim2.new(0, 250, 0, 206), 3)
@@ -9981,6 +9987,9 @@ local function refreshUI()
     if State._ui.speedBtn then
         syncPill(State._ui.speedBtn, State.SpeedHaste, "💨 SPEED x10: ON", "💨 SPEED x10: OFF", Theme.StatusMintDark, Theme.StatusMint)
     end
+    if State._ui.optBtn then
+        syncPill(State._ui.optBtn, State.LowFpsOpt, "⚡ OPT 30FPS: ON", "⚡ OPT 30FPS: OFF", Theme.StatusMintDark, Theme.StatusAmber)
+    end
     if State._ui.sprinklerBtn then
         syncPill(State._ui.sprinklerBtn, State.AutoSprinkler, "🚿 SPRINKLER: ON", "🚿 SPRINKLER: OFF", Theme.StatusMintDark, Theme.StatusMint)
     end
@@ -10157,6 +10166,111 @@ if State._perf.ui.resetBtn then
         pcall(State._perf.tick, true)
         refreshUI()
     end)
+end
+
+State._opt = {
+    applied = false,
+    conn = nil,
+    origShadows = nil,
+    origFogEnd = nil,
+    origEffects = setmetatable({}, { __mode = "k" }),
+    origEmit = setmetatable({}, { __mode = "k" }),
+}
+State._opt.killFx = function(inst)
+    if not inst then return end
+    if inst:IsA("ParticleEmitter") or inst:IsA("Trail") or inst:IsA("Smoke") or inst:IsA("Fire") or inst:IsA("Sparkles") then
+        if State._opt.origEmit[inst] == nil then
+            State._opt.origEmit[inst] = inst.Enabled
+        end
+        inst.Enabled = false
+    elseif inst:IsA("BasePart") and inst.CastShadow then
+        inst.CastShadow = false
+    elseif inst:IsA("PostEffect") or inst:IsA("Atmosphere") then
+        if State._opt.origEffects[inst] == nil then
+            pcall(function() State._opt.origEffects[inst] = inst.Enabled end)
+        end
+        pcall(function() inst.Enabled = false end)
+    end
+end
+State._opt.apply = function(enable)
+    local opt = State._opt
+    local lighting = game:GetService("Lighting")
+    if enable then
+        if opt.origShadows == nil then opt.origShadows = lighting.GlobalShadows end
+        if opt.origFogEnd == nil then opt.origFogEnd = lighting.FogEnd end
+        pcall(function()
+            lighting.GlobalShadows = false
+            lighting.FogEnd = 9e9
+        end)
+        local terrain = workspace:FindFirstChildOfClass("Terrain")
+        if terrain then
+            pcall(function()
+                terrain.WaterWaveSize = 0
+                terrain.WaterWaveSpeed = 0
+                terrain.WaterReflectance = 0
+                terrain.WaterTransparency = 0
+                terrain.Decoration = false
+            end)
+        end
+        pcall(function()
+            for _, fx in ipairs(lighting:GetChildren()) do
+                opt.killFx(fx)
+            end
+        end)
+        pcall(function()
+            local pFolder = workspace:FindFirstChild("Particles")
+            if pFolder then
+                for _, d in ipairs(pFolder:GetDescendants()) do
+                    opt.killFx(d)
+                end
+            end
+        end)
+        if not opt.conn then
+            local pFolder = workspace:FindFirstChild("Particles")
+            if pFolder then
+                opt.conn = pFolder.DescendantAdded:Connect(function(d)
+                    if State.LowFpsOpt then
+                        pcall(opt.killFx, d)
+                    end
+                end)
+            end
+        end
+        if type(setfpscap) == "function" then
+            pcall(setfpscap, 30)
+        end
+        opt.applied = true
+        State.Status = "⚡ Optymalizacja ON (limit 30 FPS)"
+    else
+        if opt.conn then
+            pcall(function() opt.conn:Disconnect() end)
+            opt.conn = nil
+        end
+        if opt.origShadows ~= nil then pcall(function() lighting.GlobalShadows = opt.origShadows end) end
+        if opt.origFogEnd ~= nil then pcall(function() lighting.FogEnd = opt.origFogEnd end) end
+        for fx, wasOn in pairs(opt.origEffects) do
+            if fx and fx.Parent then pcall(function() fx.Enabled = wasOn end) end
+        end
+        for em, wasOn in pairs(opt.origEmit) do
+            if em and em.Parent then pcall(function() em.Enabled = wasOn end) end
+        end
+        if type(setfpscap) == "function" then
+            pcall(setfpscap, 60)
+        end
+        opt.applied = false
+        State.Status = "⚡ Optymalizacja OFF (przywrócono 60 FPS)"
+    end
+end
+
+if State._ui.optBtn then
+    State._ui.optBtn.MouseButton1Click:Connect(function()
+        State.LowFpsOpt = not State.LowFpsOpt
+        State._opt.apply(State.LowFpsOpt)
+        saveConfig(true)
+        refreshUI()
+    end)
+end
+if State.LowFpsOpt then
+    task.defer(function() pcall(State._opt.apply, true) end)
 end
 
 DrawerBtn.MouseButton1Click:Connect(function()
